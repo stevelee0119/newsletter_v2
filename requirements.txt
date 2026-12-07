@@ -1,9 +1,9 @@
 requests>=2.31,<3
 PyYAML>=6.0,<7
 rapidfuzz>=3.0,<4
-anthropic>=1.8.0,<2
+anthropic>=2.17,<3
 PyNaCl>=1.5,<2
-googlenewsdecoder>=0.2.1,<0.3
-selectolax>=0.4.12,<1.0
-google-genai>=2.25.0,<3
+googlenewsdecoder>=0.2.2,<0.3
+selectolax>=1.0.2,<2
+google-genai>=3.7,<4
 trafilatura>=2.0,<3
