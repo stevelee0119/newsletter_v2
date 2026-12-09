@@ -13,6 +13,7 @@ import base64
 import json
 import logging
 import os
+import time
 
 import requests
 
@@ -22,10 +23,15 @@ KAKAO_TOKEN_URL = "https://kauth.kakao.com/oauth/token"
 KAKAO_MEMO_URL = "https://kapi.kakao.com/v2/api/talk/memo/default/send"
 TELEGRAM_API = "https://api.telegram.org/bot{token}/{method}"
 TELEGRAM_CHUNK = 4000
+TELEGRAM_INTER_CHUNK_DELAY = 0.5
 NOTION_API_BASE = "https://api.notion.com/v1"
 NOTION_VERSION = "2022-06-28"
 NOTION_BLOCK_LIMIT = 100  # 단일 요청당 최대 자식 블록 수
 NOTION_RICH_TEXT_LIMIT = 1900  # Notion rich_text content 최대 2000자 여유분
+
+RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+DEFAULT_MAX_ATTEMPTS = 4
+DEFAULT_RETRY_BASE_DELAY = 1.5
 
 
 def _raise_with_body(resp: requests.Response) -> None:
@@ -34,6 +40,68 @@ def _raise_with_body(resp: requests.Response) -> None:
         resp.raise_for_status()
     except requests.HTTPError as e:
         raise requests.HTTPError(f"{e} | 응답 본문: {resp.text[:500]}", response=resp) from None
+
+
+def _retry_delay(attempt: int, base_delay: float, resp: requests.Response | None = None) -> float:
+    """재시도 대기 시간(초) 계산 — 429 응답의 Retry-After / retry_after 우선 반영."""
+    if resp is not None and resp.status_code == 429:
+        retry_after = resp.headers.get("Retry-After")
+        if retry_after:
+            try:
+                return max(float(retry_after), 1.0)
+            except ValueError:
+                pass
+        try:
+            body = resp.json()
+            ra = (body.get("parameters") or {}).get("retry_after") or body.get("retry_after")
+            if ra is not None:
+                return max(float(ra), 1.0)
+        except Exception:
+            pass
+    return base_delay * (2 ** (attempt - 1))
+
+
+def _request_with_retry(
+    method: str,
+    url: str,
+    *,
+    label: str = "HTTP 요청",
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    base_delay: float = DEFAULT_RETRY_BASE_DELAY,
+    **kwargs,
+) -> requests.Response:
+    """일시적 네트워크 오류(ConnectionResetError·Timeout 등) 및 429/5xx 응답 시 지수 백오프로 재시도."""
+    last_exc: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        req_kwargs = dict(kwargs)
+        if attempt > 1:
+            # 반쯤 닫힌 연결 풀 소켓 재사용을 피하기 위해 재시도 시 새 TCP 연결 사용
+            headers = dict(req_kwargs.get("headers") or {})
+            headers.setdefault("Connection", "close")
+            req_kwargs["headers"] = headers
+        try:
+            resp = requests.request(method, url, **req_kwargs)
+            if resp.status_code in RETRYABLE_STATUS_CODES and attempt < max_attempts:
+                delay = _retry_delay(attempt, base_delay, resp)
+                log.warning(
+                    "%s 일시적 HTTP %d (시도 %d/%d) — %.1f초 후 재시도",
+                    label, resp.status_code, attempt, max_attempts, delay,
+                )
+                time.sleep(delay)
+                continue
+            return resp
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+            last_exc = e
+            if attempt >= max_attempts:
+                raise
+            delay = _retry_delay(attempt, base_delay)
+            log.warning(
+                "%s 네트워크 오류 (시도 %d/%d): %s — %.1f초 후 재시도",
+                label, attempt, max_attempts, e, delay,
+            )
+            time.sleep(delay)
+    assert last_exc is not None
+    raise last_exc
 
 
 # ---------------------------------------------------------------- 카카오
@@ -58,7 +126,9 @@ def _kakao_refresh_access_token() -> str | None:
     if client_secret:
         token_data["client_secret"] = client_secret
 
-    resp = requests.post(KAKAO_TOKEN_URL, data=token_data, timeout=20)
+    resp = _request_with_retry(
+        "POST", KAKAO_TOKEN_URL, label="카카오 토큰 갱신", data=token_data, timeout=20
+    )
     _raise_with_body(resp)
     data = resp.json()
 
@@ -97,8 +167,10 @@ def send_kakao(summary: str, link_url: str) -> bool:
                 {"title": "전체 보기", "link": {"web_url": link_url, "mobile_web_url": link_url}}
             ]
         log.info("카카오톡 전송 템플릿: %s", json.dumps(template, ensure_ascii=False))
-        resp = requests.post(
+        resp = _request_with_retry(
+            "POST",
             KAKAO_MEMO_URL,
+            label="카카오톡 발송",
             headers={"Authorization": f"Bearer {access_token}"},
             data={"template_object": json.dumps(template, ensure_ascii=False)},
             timeout=20,
@@ -114,7 +186,7 @@ def send_kakao(summary: str, link_url: str) -> bool:
 # ---------------------------------------------------------------- 텔레그램
 
 def send_telegram(full_text: str) -> bool:
-    """텔레그램 봇으로 전문 발송 (4,000자 단위 분할)."""
+    """텔레그램 봇으로 전문 발송 (4,000자 단위 분할, 청크별 자동 재시도)."""
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     chat_id = os.environ.get("TELEGRAM_CHAT_ID")
     if not token or not chat_id:
@@ -122,10 +194,15 @@ def send_telegram(full_text: str) -> bool:
         return False
 
     chunks = _split_text(full_text, TELEGRAM_CHUNK)
-    try:
-        for chunk in chunks:
-            resp = requests.post(
-                TELEGRAM_API.format(token=token, method="sendMessage"),
+    url = TELEGRAM_API.format(token=token, method="sendMessage")
+    for idx, chunk in enumerate(chunks, start=1):
+        if idx > 1:
+            time.sleep(TELEGRAM_INTER_CHUNK_DELAY)
+        try:
+            resp = _request_with_retry(
+                "POST",
+                url,
+                label=f"텔레그램 발송({idx}/{len(chunks)})",
                 json={
                     "chat_id": chat_id,
                     "text": chunk,
@@ -134,24 +211,50 @@ def send_telegram(full_text: str) -> bool:
                 timeout=20,
             )
             _raise_with_body(resp)
-        log.info("텔레그램 발송 완료 (%d개 메시지)", len(chunks))
-        return True
-    except Exception as e:
-        log.error("텔레그램 발송 실패: %s", e)
-        return False
+        except Exception as e:
+            log.error("텔레그램 발송 실패 (청크 %d/%d): %s", idx, len(chunks), e)
+            return False
+    log.info("텔레그램 발송 완료 (%d개 메시지)", len(chunks))
+    return True
 
 
 def _split_text(text: str, limit: int) -> list[str]:
+    """텔레그램 메시지 길이 상한에 맞춰 분할.
+
+    단순 줄바꿈 기준으로 자르면 섹션 헤더만 앞 메시지에 남거나 기사 제목과
+    URL 줄이 서로 다른 메시지로 쪼개질 수 있으므로, 완결된 기사 항목(URL 줄
+    또는 단일 줄 불릿) 뒤이면서 다음 줄이 단독 URL이나 종결 표식('//끝//')이
+    아닌 경계를 우선 선택한다.
+    """
     chunks: list[str] = []
     remaining = text
     while remaining:
         if len(remaining) <= limit:
             chunks.append(remaining)
             break
-        cut = remaining.rfind("\n", 0, limit)
+        best_cut = -1
+        idx = 0
+        while True:
+            nl = remaining.find("\n", idx, limit)
+            if nl == -1:
+                break
+            pos = nl + 1
+            before = remaining[:nl].rstrip("\n")
+            after = remaining[pos:].lstrip("\n")
+            if before and after:
+                last_line = before.rsplit("\n", 1)[-1].strip()
+                next_line = after.split("\n", 1)[0].strip()
+                if (
+                    last_line.startswith(("http://", "https://", "• "))
+                    and not next_line.startswith(("http://", "https://"))
+                    and next_line != "//끝//"
+                ):
+                    best_cut = nl
+            idx = pos
+        cut = best_cut if best_cut > 0 else remaining.rfind("\n", 0, limit)
         if cut <= 0:
             cut = limit
-        chunks.append(remaining[:cut])
+        chunks.append(remaining[:cut].rstrip("\n"))
         remaining = remaining[cut:].lstrip("\n")
     return chunks
 
@@ -168,7 +271,13 @@ def _notion_headers() -> dict:
 
 def _notion_title_property(database_id: str, headers: dict) -> str:
     """데이터베이스 스키마에서 title 타입 속성명을 찾는다 (한/영 사용자 DB 모두 대응)."""
-    resp = requests.get(f"{NOTION_API_BASE}/databases/{database_id}", headers=headers, timeout=20)
+    resp = _request_with_retry(
+        "GET",
+        f"{NOTION_API_BASE}/databases/{database_id}",
+        label="Notion DB 스키마 조회",
+        headers=headers,
+        timeout=20,
+    )
     _raise_with_body(resp)
     for name, prop in resp.json()["properties"].items():
         if prop.get("type") == "title":
@@ -204,8 +313,10 @@ def send_notion(full_text: str, title: str) -> bool:
         title_prop = _notion_title_property(database_id, headers)
         blocks = _text_to_blocks(full_text)
 
-        create_resp = requests.post(
+        create_resp = _request_with_retry(
+            "POST",
             f"{NOTION_API_BASE}/pages",
+            label="Notion 페이지 생성",
             headers=headers,
             json={
                 "parent": {"database_id": database_id},
@@ -221,8 +332,10 @@ def send_notion(full_text: str, title: str) -> bool:
 
         for i in range(NOTION_BLOCK_LIMIT, len(blocks), NOTION_BLOCK_LIMIT):
             batch = blocks[i : i + NOTION_BLOCK_LIMIT]
-            append_resp = requests.patch(
+            append_resp = _request_with_retry(
+                "PATCH",
                 f"{NOTION_API_BASE}/blocks/{page_id}/children",
+                label="Notion 블록 추가",
                 headers=headers,
                 json={"children": batch},
                 timeout=30,
@@ -241,10 +354,22 @@ def send_notion(full_text: str, title: str) -> bool:
 def deliver(summary: str, full_text: str, link_url: str, title: str) -> bool:
     """카카오톡·Notion을 동시 시도하고, DELIVERY_MODE에 따라 텔레그램을 발송한다.
 
-    성공 여부는 실제 수신 채널인 카카오톡·텔레그램 기준으로 판단한다.
-    Notion은 아카이브 동기화이므로 실패해도 워크플로 전체를 실패시키지 않는다.
+    DELIVERY_MODE:
+      - all (기본): 카카오 + Notion + 텔레그램
+      - fallback : 카카오 + Notion 시도 후 카카오 실패 시에만 텔레그램
+      - telegram : 텔레그램 단독 발송 (부분 누락·실패 시 당일분 재발송용)
+      - notion   : Notion 단독 동기화
+
+    성공 여부는 실제 수신 채널인 카카오톡·텔레그램 기준으로 판단한다(단독 모드일 때는
+    해당 채널의 성공 여부). Notion은 기본/폴백 모드에서 아카이브 동기화이므로 실패해도
+    워크플로 전체를 실패시키지 않는다.
     """
     mode = os.environ.get("DELIVERY_MODE", "all").lower()
+    if mode == "telegram":
+        return send_telegram(full_text)
+    if mode == "notion":
+        return send_notion(full_text, title)
+
     kakao_ok = send_kakao(summary, link_url)
     send_notion(full_text, title)
     if mode == "fallback" and kakao_ok:
@@ -268,8 +393,10 @@ def update_github_secret(name: str, value: str) -> bool:
             "Authorization": f"Bearer {pat}",
             "Accept": "application/vnd.github+json",
         }
-        key_resp = requests.get(
+        key_resp = _request_with_retry(
+            "GET",
             f"https://api.github.com/repos/{repo}/actions/secrets/public-key",
+            label="GitHub Secret 공개키 조회",
             headers=headers,
             timeout=20,
         )
@@ -280,8 +407,10 @@ def update_github_secret(name: str, value: str) -> bool:
         sealed = public.SealedBox(pub_key).encrypt(value.encode())
         encrypted_value = base64.b64encode(sealed).decode()
 
-        put_resp = requests.put(
+        put_resp = _request_with_retry(
+            "PUT",
             f"https://api.github.com/repos/{repo}/actions/secrets/{name}",
+            label="GitHub Secret 저장",
             headers=headers,
             json={"encrypted_value": encrypted_value, "key_id": key_data["key_id"]},
             timeout=20,

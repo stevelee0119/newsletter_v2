@@ -96,7 +96,7 @@ python -m src.main run
 | `source_blocklist` | 수집에서 제외할 언론사 |
 | `fixed_links` | 뉴스레터 말미에 고정으로 붙는 링크 |
 
-실행 시각·발송 채널은 [`.github/workflows/newsletter.yml`](.github/workflows/newsletter.yml)의 cron 및 `DELIVERY_MODE` 환경변수로 조정합니다.
+실행 시각·발송 채널은 [`.github/workflows/newsletter.yml`](.github/workflows/newsletter.yml)의 cron 및 `DELIVERY_MODE` 환경변수(수동 실행 시 `delivery_mode` 입력: `all` / `telegram` / `notion` / `fallback`)로 조정합니다.
 
 ## 발송 채널
 
@@ -104,7 +104,7 @@ python -m src.main run
 |---|---|---|---|
 | 카카오톡 | 1순위 | 하루 요약(daily_summary) + "전체 보기" 링크(버튼과 본문 텍스트 양쪽에 노출, 200자 제한) | `KAKAO_REST_API_KEY`, `KAKAO_REFRESH_TOKEN`, (필요 시) `KAKAO_CLIENT_SECRET` |
 | Notion | 카카오톡과 동시 | 전문 아카이브 페이지 생성 | `NOTION_API_KEY`, `NOTION_DATABASE_ID` |
-| 텔레그램 | 2순위 | 전문 (4,000자 단위 분할) | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` |
+| 텔레그램 | 2순위 | 전문 (4,000자 이내 기사·섹션 경계 단위 분할, 청크별 자동 재시도) | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` |
 
 ## 비용
 

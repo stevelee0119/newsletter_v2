@@ -104,17 +104,30 @@ def generate(force: bool = False) -> bool:
 def send() -> None:
     full_path = OUT_DIR / "newsletter.txt"
     summary_path = OUT_DIR / "summary.txt"
-    if not full_path.exists():
+    now = datetime.now(KST)
+    resend_archive = os.environ.get("RESEND_ARCHIVE", "").lower() in ("1", "true", "yes")
+    if full_path.exists():
+        full_text = full_path.read_text(encoding="utf-8")
+        summary_text = summary_path.read_text(encoding="utf-8") if summary_path.exists() else ""
+    elif resend_archive and _archive_path(now).exists():
+        archive = _archive_path(now)
+        log.info(
+            "기존 아카이브(%s)로 단독 채널 재발송합니다 (DELIVERY_MODE=%s)",
+            archive.name,
+            os.environ.get("DELIVERY_MODE", "all"),
+        )
+        full_text = archive.read_text(encoding="utf-8")
+        summary_text = ""
+    else:
         log.info("발송할 산출물이 없습니다 — 스킵 (이미 발송되었거나 생성 실패)")
         return
 
-    now = datetime.now(KST)
     link_url = _link_url(now)
     title = f"{now.strftime('%Y-%m-%d')} 국방·법무 주요 뉴스 브리핑"
 
     ok = deliver(
-        summary=summary_path.read_text(encoding="utf-8"),
-        full_text=full_path.read_text(encoding="utf-8"),
+        summary=summary_text,
+        full_text=full_text,
         link_url=link_url,
         title=title,
     )

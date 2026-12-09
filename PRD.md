@@ -117,12 +117,14 @@ Google News의 `pubDate`는 원문 재크롤링/업데이트 시점으로 갱신
   - `text` 필드: 헤드라인 + daily_summary + **링크를 텍스트로도 그대로 노출**(카카오톡이 URL을 자동 하이퍼링크 처리하므로 버튼 렌더링 여부와 무관하게 항상 보이도록)
   - `buttons` 배열(1개, `title: "전체 보기"`)로 버튼도 함께 제공 — 레거시 `button_title` 단일 필드 대신 사용(카카오 문서상 더 최신 필드이며 `buttons`가 우선 적용됨)
   - 액세스 토큰은 리프레시 토큰으로 매회 자동 갱신, 갱신된 리프레시 토큰은 GitHub Secret에 자동 재저장(GH_PAT 설정 시) → 무인 운영 가능
-- **텔레그램 (2순위)**: 봇 API로 **전문(full text)** 발송 (4,000자 단위 분할)
+- **텔레그램 (2순위)**: 봇 API로 **전문(full text)** 발송 (4,000자 상한 기준 완결된 기사 항목·섹션 경계 단위로 분할해 제목-URL 분리나 빈 섹션 헤더 고립을 방지하고, 다중 청크 전송 시 청크 간 0.5초 간격 유지 및 청크별 지수 백오프 재시도 적용)
 - **Notion 동기화 (카카오톡과 동시 실행)**: 카카오 발송 시도와 같은 시점에 Notion 데이터베이스에 당일 뉴스레터 페이지를 생성(전문을 문단 블록으로 변환, 100블록 초과 시 자동 배치 추가). 아카이브 목적이므로 실패해도 카카오·텔레그램 발송 성공 여부에는 영향 없음(별도 로그만 남김)
-- 발송 모드 (env `DELIVERY_MODE`):
+- **전 채널 HTTP 자동 재시도**: 카카오·텔레그램·Notion·GitHub Secret 갱신 호출은 모두 `ConnectionResetError`·`Timeout` 등 일시적 네트워크 오류 및 HTTP `429`/`5xx` 응답 시 새 TCP 연결(`Connection: close`)로 최대 4회 지수 백오프(1.5→3.0→6.0초, `429`는 `Retry-After`/`retry_after` 우선) 재시도
+- 발송 모드 (env `DELIVERY_MODE`, `workflow_dispatch`의 `delivery_mode` 입력으로 선택 가능):
   - `all` (기본): 카카오+Notion 동시 시도 후 텔레그램도 발송
-  - `fallback`: 카카오 시도 → 실패 시에만 텔레그램 (Notion은 모드와 무관하게 항상 동시 시도)
-- **수신 채널(카카오톡·텔레그램) 모두 실패 시** 워크플로 실패 처리. Notion 실패는 수신 실패로 간주하지 않음
+  - `fallback`: 카카오 시도 → 실패 시에만 텔레그램 (Notion은 `all`/`fallback`에서 항상 동시 시도)
+  - `telegram` / `notion`: 해당 채널 단독 발송 (`workflow_dispatch`에서 `force=false`와 함께 선택 시 재생성이나 타 채널 중복 발송 없이 기존 `newsletters/YYYY-MM-DD.md` 아카이브로 해당 채널만 재발송)
+- **수신 채널(카카오톡·텔레그램) 모두 실패 시**(단독 모드일 때는 해당 채널 실패 시) 워크플로 실패 처리. 기본/폴백 모드에서 Notion 실패는 수신 실패로 간주하지 않음
 
 ### 3.8 스케줄링 (05:30 트리거 + 즉시 발송, 2026-11-26 조정)
 GitHub Actions `schedule` 이벤트는 `workflow_dispatch`(API 직접 트리거, 실측 수 초 내 시작)와 달리 별도의
@@ -246,12 +248,13 @@ GitHub Actions (cron 05:30 KST 1회)
 | Notion 데이터베이스 title 속성명 상이 | 사용자마다 "이름"/"Name" 등으로 다를 수 있어, 매 실행 시 DB 스키마를 조회해 title 타입 속성을 동적으로 탐지 |
 | Notion API 블록 수 제한(요청당 100개) | 전문을 문단 블록으로 변환 후 최초 100개는 페이지 생성 시, 나머지는 100개씩 배치로 append |
 | **원문 페이지 접근 실패(봇 차단 등)** | `resolve_links`가 개별 기사 단위로 실패해도 예외 전파 없이 `full_text`/`page_published`를 `None`으로 남기고 계속 진행 — 해당 기사는 RSS 요약(description) 및 Google `pubDate` 기준으로만 판단됨(신뢰도 하락은 감내) |
+| **텔레그램 2번째 청크 `ConnectionResetError` 및 분할 경계 누락(2026-12-05·12-10 발견)** | 전문이 4,000자를 넘어 2개 청크로 분할 발송될 때 (1) 첫 청크 전송 직후 연속 호출된 두 번째 `requests.post`에서 `ConnectionResetError(104, 'Connection reset by peer')`가 간헐적으로 발생해 재시도 없이 루프가 중단되면서 뒷부분(12/10은 5번 일정 섹션 본문 전체)만 누락되었고, (2) 단순 줄바꿈(`\n`) 기준 분할이라 섹션 제목만 1번 청크 말미에 고립되거나 기사 제목과 URL 줄이 1·2번 청크로 찢어지는 현상(12/02·03·05)이 함께 확인됨. **대응**: (1) `src/deliver.py`에 `_request_with_retry`(일시적 연결·타임아웃 오류 및 HTTP `429`/`5xx` 발생 시 `Connection: close`로 새 연결을 열어 최대 4회 지수 백오프 재시도)를 도입해 청크별 개별 재시도 및 전 채널 API 호출에 공통 적용, (2) 다중 청크 간 0.5초 간격 유지 및 `_split_text`가 완결된 기사(URL 줄/단일 불릿) 뒤·섹션 경계에서만 분할하도록 개선, (3) `workflow_dispatch`에 `delivery_mode`(`telegram`/`notion`) 단독 재발송 옵션을 추가해 타 채널 중복 발송이나 재생성 없이 기존 당일 아카이브로 즉시 복구 가능하도록 보강 |
 
 ---
 
 ## 7. Notion 연동 세부사항
 
-- **트리거**: `deliver()` 오케스트레이션 내에서 카카오톡 발송과 같은 시점에 `send_notion()` 호출 (발송 모드 `DELIVERY_MODE`와 무관하게 항상 시도)
+- **트리거**: `deliver()` 오케스트레이션 내에서 카카오톡 발송과 같은 시점에 `send_notion()` 호출 (`all`/`fallback` 모드에서 항상 시도, `telegram` 단독 재발송 모드에서는 생략)
 - **인증**: Notion Internal Integration 토큰(`NOTION_API_KEY`) + 대상 데이터베이스 ID(`NOTION_DATABASE_ID`). 사용자가 Notion에서 인테그레이션을 데이터베이스(또는 워크스페이스)에 "연결"해야 함(SETUP.md 참조)
 - **페이지 생성**: 데이터베이스의 title 속성에 `YYYY-MM-DD 국방·법무 주요 뉴스 브리핑` 제목 설정, 본문은 발송 전문을 줄 단위 문단 블록으로 변환하여 첨부
 - **실패 처리**: Notion 동기화 실패는 로그로만 기록하고 워크플로 전체 실패로 취급하지 않음(카카오·텔레그램이 실제 수신 채널이므로)

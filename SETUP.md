@@ -123,7 +123,7 @@
 - **키워드/섹션 분량/언론사 순위**: `config.yaml`
 - **수집 시효**: `config.yaml`의 `lookback_hours` (기본 24)
 - **실행 시각**: `.github/workflows/newsletter.yml`의 cron
-- **발송 모드**: 같은 파일의 `DELIVERY_MODE` (`all`=카카오+Notion+텔레그램 / `fallback`=카카오 실패 시만 텔레그램, Notion은 항상 동시 시도)
+- **발송 모드**: 같은 파일의 `DELIVERY_MODE` (`all`=카카오+Notion+텔레그램 / `fallback`=카카오 실패 시만 텔레그램, Notion은 동시 시도 / `telegram`·`notion`=수동 `Run workflow`에서 `force=false`와 함께 선택 시 기존 당일 아카이브로 해당 채널만 단독 재발송)
 - **모델**: `config.yaml`의 `model` (기본 `claude-sonnet-5`, 비용 우선 시 `claude-haiku-4-5`), Gemini 2단계 모델은 `gemini_model`
 - **중복 판단 민감도**: `config.yaml`의 `dedupe_threshold` / `dedupe_overlap_threshold` / `dedupe_distinctive_idf`
 
