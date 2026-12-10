@@ -81,6 +81,11 @@ def generate(force: bool = False) -> bool:
     selected = [a for arts in sections.values() for a in arts]
     log.info("최종 선정: %d건", len(selected))
 
+    unresolved_selected = [a for a in selected if "news.google.com" in a["link"]]
+    if unresolved_selected:
+        log.info("최종 선정 기사 중 미복원 구글 링크 %d건 — 최종 복원 재시도", len(unresolved_selected))
+        resolve_links(unresolved_selected, max_workers=2)
+
     lookback_hours = config.get("lookback_hours", 24)
     total_before = sum(len(arts) for arts in sections.values())
     for key, arts in sections.items():

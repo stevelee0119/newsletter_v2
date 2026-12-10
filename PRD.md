@@ -52,17 +52,18 @@
   - **판결**: 판결, 재판부 판결, 재판부 선고, 법원 판결, 법원 선고
   - **일정**: 오늘의 법조, 오늘의 사회, 오늘의 국회, 오늘의 인사
 - **1차 시효 필터(수집 단계)**: 발송 시각 기준 24시간 이내에 작성(RSS `pubDate`)된 기사만 포함. 발행일을 확인할 수 없는 기사는 안전하게 제외
-- 병렬 수집(ThreadPoolExecutor, 8 workers)
+- 병렬 수집(ThreadPoolExecutor, 4 workers + `news.google.com` 공유 동시성 4·최소 요청 간격 0.1초·`429`/`5xx` 지수 백오프 재시도 + 1차 실패 키워드 쿨다운 후 2차 재수집)
 - 대한민국 언론 한정: 한국판 RSS + 언론사 차단 목록(config) 이중 필터
 
 ### 3.2 원문 링크·본문 복원 (`resolve_links`) — 1차 중복 제거 직후 실행
 1차(로컬) 중복 제거를 통과한 후보 전체(수십~백여 건)를 대상으로, 이후 단계(Gemini 2단계·Claude 분류)가 사용할 정보를 준비한다:
-- 구글 뉴스 리다이렉트 링크를 언론사 원문 링크로 복원(`googlenewsdecoder` 우선, 실패 시 redirect 추적, 그래도 실패하면 구글 링크 유지)
+- 구글 뉴스 리다이렉트 링크를 언론사 원문 링크로 복원(순수 Python 자체 디코더 `_decode_google_news_standalone` 1차 → `googlenewsdecoder` 2차 → HTTP redirect 추적 3차, `news.google.com` 요청은 공유 세마포어·최소 간격·`429` 공유 쿨다운 및 최대 4회 지수 백오프 적용)
+- 1차 병렬 복원 후에도 일시적 `429` 등으로 미복원 기사가 남으면 3초 쿨다운 후 저속(`workers=2`)으로 2차 재시도하며, 분류(`classify`) 완료 후 최종 선정된 기사에 미복원 링크가 남아 있으면(`generate()`) 신선도 재검증 직전에 한 번 더 복원을 재시도한다
 - 원문 페이지를 1회 요청(timeout 12초)해서:
   - **실제 발행 시각**: `article:published_time` 등 메타태그를 정규식으로 추출 → `page_published`
   - **본문 전체**: `trafilatura.extract()`로 광고·네비게이션을 제거한 순수 본문 추출 → `full_text`
 - 개별 기사 단위로 실패해도 예외를 전파하지 않고 해당 필드만 `None`으로 남김(폴백은 각 소비 단계 책임)
-- 병렬 처리(ThreadPoolExecutor, 12 workers)
+- 병렬 처리(ThreadPoolExecutor, 8 workers; `news.google.com` 동시 호출은 최대 4개로 제한하고 원문 언론사 페이지 추출은 8개 병렬 실행)
 
 ### 3.3 중복·과거 기사 필터링 — 3단계 설계
 토큰·시간 낭비를 막기 위해 **저비용 1차(로컬) → 중간 비용 2차(Gemini, 선택) → 최종 안전망 3차(Claude)** 로 분리:
@@ -249,6 +250,7 @@ GitHub Actions (cron 05:30 KST 1회)
 | Notion API 블록 수 제한(요청당 100개) | 전문을 문단 블록으로 변환 후 최초 100개는 페이지 생성 시, 나머지는 100개씩 배치로 append |
 | **원문 페이지 접근 실패(봇 차단 등)** | `resolve_links`가 개별 기사 단위로 실패해도 예외 전파 없이 `full_text`/`page_published`를 `None`으로 남기고 계속 진행 — 해당 기사는 RSS 요약(description) 및 Google `pubDate` 기준으로만 판단됨(신뢰도 하락은 감내) |
 | **텔레그램 2번째 청크 `ConnectionResetError` 및 분할 경계 누락(2026-12-05·12-10 발견)** | 전문이 4,000자를 넘어 2개 청크로 분할 발송될 때 (1) 첫 청크 전송 직후 연속 호출된 두 번째 `requests.post`에서 `ConnectionResetError(104, 'Connection reset by peer')`가 간헐적으로 발생해 재시도 없이 루프가 중단되면서 뒷부분(12/10은 5번 일정 섹션 본문 전체)만 누락되었고, (2) 단순 줄바꿈(`\n`) 기준 분할이라 섹션 제목만 1번 청크 말미에 고립되거나 기사 제목과 URL 줄이 1·2번 청크로 찢어지는 현상(12/02·03·05)이 함께 확인됨. **대응**: (1) `src/deliver.py`에 `_request_with_retry`(일시적 연결·타임아웃 오류 및 HTTP `429`/`5xx` 발생 시 `Connection: close`로 새 연결을 열어 최대 4회 지수 백오프 재시도)를 도입해 청크별 개별 재시도 및 전 채널 API 호출에 공통 적용, (2) 다중 청크 간 0.5초 간격 유지 및 `_split_text`가 완결된 기사(URL 줄/단일 불릿) 뒤·섹션 경계에서만 분할하도록 개선, (3) `workflow_dispatch`에 `delivery_mode`(`telegram`/`notion`) 단독 재발송 옵션을 추가해 타 채널 중복 발송이나 재생성 없이 기존 당일 아카이브로 즉시 복구 가능하도록 보강 |
+| **공용 러너 IP의 `news.google.com` `HTTP 429` 속도 제한으로 인한 키워드·링크 복원 일부 누락(2026-12-02·12-10 발견)** | GitHub Actions 공용 러너 IP에서 83개 키워드 RSS 병렬 수집(`workers=8`) 직후 후보 ~140건의 구글 뉴스 링크 복원(`workers=12`, 기사당 2회 이상 연속 호출)이 백오프 없이 몰리면서 간헐적으로 일부 키워드 수집과 링크 복원이 `429 Too Many Requests`로 실패해 긴 `news.google.com/rss/articles/...` 링크가 본문에 그대로 노출됨. **대응**: (1) `src/collect.py`에 `news.google.com` 전용 `_google_news_request`(공유 세마포어 동시성 4·요청 간 최소 0.1초 간격·한 스레드 `429` 감지 시 전체 워커 공유 쿨다운 및 최대 4회 지수 백오프 재시도)를 도입, (2) `collect_all`과 `resolve_links` 모두 1차 실패분에 대해 3초 쿨다운 후 저속(`workers=2`) 2차 재시도 패스를 추가, (3) Gemini·Claude 호출(~30~50초 자연 쿨다운) 직후 최종 선정 기사에 미복원 링크가 남아 있으면 `generate()`에서 마지막으로 한 번 더 복원 재시도 |
 
 ---
 
