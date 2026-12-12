@@ -13,9 +13,9 @@
 
 ## 1. Gemini API 키 (필수)
 
-2단계 콘텐츠 필터(`gemini-3.8-flash`)와 3단계 분류(`gemini-4-neon`)가 모두 이 키를 씁니다. 미설정이면 2단계는 건너뛰지만 3단계 분류가 실패해 **워크플로가 실패로 끝나고 발송되지 않습니다**(Claude 대체 경로 없음, `classify_fallback: false`).
+2단계 콘텐츠 필터(`gemini-4-hydrogen`)와 3단계 분류(`gemini-4-neon`)가 모두 이 키를 씁니다. 미설정이면 2단계는 건너뛰지만 3단계 분류가 실패해 **워크플로가 실패로 끝나고 발송되지 않습니다**(Claude 대체 경로 없음, `classify_fallback: false`).
 
-> 유료 결제(자동 충전)를 켜 두세요. 실행당 약 $0.30이 듭니다. 크레딧이 떨어지면 HTTP 402로 실패합니다.
+> 유료 결제(자동 충전)를 켜 두세요. 실행당 약 $0.50이 듭니다. 크레딧이 떨어지면 HTTP 402로 실패합니다.
 
 1. https://aistudio.google.com/apikey 접속 → Google 계정으로 로그인
 2. **"Create API key"** → **"Create API key in new project"** 선택(기존 프로젝트를 선택하면 무료 할당량이 `0`으로 나올 수 있습니다)

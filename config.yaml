@@ -19,7 +19,9 @@ classify_fallback: false
 gemini_classify_attempts: 3
 
 # Gemini 2단계 콘텐츠 중복 필터에 사용할 모델 (GEMINI_API_KEY 미설정 시 건너뜀)
-gemini_model: "gemini-3.8-flash"
+# 2026-12-12 flash→hydrogen 전환: 실측(run 48985398794)에서 최근 기사를 과거 기사로 잘못 뺀 비율이
+# flash 47%(회당 3건) → hydrogen 18%(회당 0.7건). 실행당 비용 약 +$0.15.
+gemini_model: "gemini-4-hydrogen"
 
 # 수집 범위 — 발송 시각 기준 이내에 작성된 기사만 포함
 lookback_hours: 24
