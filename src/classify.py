@@ -162,7 +162,10 @@ def _classify_gemini(
     model = config.get("gemini_classify_model", "gemini-4-neon")
     level = str(config.get("gemini_classify_thinking_level") or "MEDIUM").upper()
     started = time.monotonic()
-    response = genai.Client(api_key=api_key).models.generate_content(
+    # Client를 변수로 잡아 둔다: 체인 호출하면 Client가 먼저 회수되며 내부 HTTP 클라이언트가 닫혀
+    # "Cannot send a request, as the client has been closed"로 실패한다(2026-12-12 확인 측정에서 발견).
+    client = genai.Client(api_key=api_key)
+    response = client.models.generate_content(
         model=model,
         contents="기사 목록:\n" + json.dumps(_payload(candidates), ensure_ascii=False),
         config={
