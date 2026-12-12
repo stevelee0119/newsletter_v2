@@ -10,12 +10,13 @@ on:
         required: false
         default: "3"
       eval_set:
-        description: "측정 조건 묶음 (confirm=확인 측정 3조건, full=전체 조건)"
+        description: "측정 조건 묶음 (confirm=확인 측정 3조건, stage2=2단계 flash 대 hydrogen, full=전체 조건)"
         required: false
         default: "confirm"
         type: choice
         options:
           - confirm
+          - stage2
           - full
 
 permissions:

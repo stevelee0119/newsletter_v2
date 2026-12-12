@@ -85,6 +85,14 @@ if os.environ.get("EVAL_SET") == "confirm":
     STAGE2 = {k: v for k, v in STAGE2.items() if k == "G-flash"}
     STAGE3 = {k: STAGE3[k] for k in ("GN-medium", "raw-GN-medium", "raw-O-medium")}
 
+# EVAL_SET=stage2: 2단계 flash 대 hydrogen 비교(2026-12-12 사용자 지시 "둘다진행").
+# 각 2단계 1회차 결과를 운영 3단계(Neon)에 넣고, 3단계 심사는 2단계 이전 전체 후보(raw) 기준으로 해
+# 2단계가 잘못 뺀 중요 기사(중요 누락)와 놓친 과거 기사(과거 잔존)가 점수에 들어가게 한다.
+E2E = os.environ.get("EVAL_SET") == "stage2"
+if E2E:
+    _neon = {"classify_provider": "gemini", "gemini_classify_model": "gemini-4-neon", "gemini_classify_thinking_level": "MEDIUM"}
+    STAGE3 = {"GN-after-flash": {"input": "G", **_neon}, "GN-after-hydrogen": {"input": "H", **_neon}}
+
 
 def cost(model: str, inp: int, out: int) -> float:
     pin, pout = PRICES.get(model, (0.0, 0.0))
@@ -283,16 +291,18 @@ def main() -> None:
                          [(n, r) for n in STAGE2 for r in range(1, REPEATS + 1)]))
     # 3단계 공통 입력: 현행 경로(flash 1회차) 결과
     base = next(r for r in s2 if r["cond"] == "G-flash" and r["rep"] == 1)
-    if "error" in base["stats"]:  # 2단계가 실패하면 원본 후보가 그대로 돌아와 3단계 입력이 오염된다
-        (OUT / "aborted.txt").write_text(f"G-flash #1: {base['stats']['error']}", encoding="utf-8")
-        raise SystemExit(f"2단계 G-flash #1 실패 — 측정 중단: {base['stats']['error']}")
+    hbase = next((r for r in s2 if r["cond"] == "G-hydrogen" and r["rep"] == 1), None)
+    for b in (base, hbase if E2E else None):
+        if b and "error" in b["stats"]:  # 2단계가 실패하면 원본 후보가 그대로 돌아와 3단계 입력이 오염된다
+            (OUT / "aborted.txt").write_text(f"{b['cond']} #1: {b['stats']['error']}", encoding="utf-8")
+            raise SystemExit(f"2단계 {b['cond']} #1 실패 — 측정 중단: {b['stats']['error']}")
     cands = base["kept_articles"]
     (OUT / "candidates_stage3_input.json").write_text(
         json.dumps(payload(cands), ensure_ascii=False, indent=1), encoding="utf-8")
     log.info("3단계 입력 후보 %d건 (G-flash #1 결과)", len(cands))
 
     with ThreadPoolExecutor(max_workers=8) as ex:
-        inputs = {"G": cands, "raw": pre2}
+        inputs = {"G": cands, "raw": pre2, "H": hbase["kept_articles"] if hbase else []}
         s3 = list(ex.map(lambda t: run_stage3(t[0], inputs[STAGE3[t[0]]["input"]], config, t[1]),
                          [(n, r) for n in STAGE3 for r in range(1, REPEATS + 1)]))
 
@@ -307,8 +317,18 @@ def main() -> None:
     def j3(r):
         if "error" in r:
             return r
-        src = pre2 if STAGE3[r["cond"]]["input"] == "raw" else cands
-        v, meta = judge_stage3(src, r["sections_ids"], r["summary"], limits, today)
+        kind = STAGE3[r["cond"]]["input"]
+        if E2E:  # 2단계 이전 전체 후보 기준으로 채점(2단계가 뺀 기사도 심사가 본다)
+            link2i: dict = {}
+            for i, a in enumerate(pre2):
+                link2i.setdefault(a["link"], i)
+            used = inputs[kind]
+            ids = {k: [link2i[used[i]["link"]] for i in v if used[i]["link"] in link2i]
+                   for k, v in r["sections_ids"].items()}
+            v, meta = judge_stage3(pre2, ids, r["summary"], limits, today)
+        else:
+            src = pre2 if kind == "raw" else cands
+            v, meta = judge_stage3(src, r["sections_ids"], r["summary"], limits, today)
         r["judge"], r["judge_meta"] = v, meta
         return r
 
@@ -334,6 +354,8 @@ def main() -> None:
 
     ref = next((r for r in s3 if r["cond"] == "S-off" and r["rep"] == 1 and "selected" in r), None)
     g_flash_cost = mean([r["stats"].get("cost_usd") for r in s2 if r["cond"] == "G-flash"]) or 0
+    s2_cost = {"G": g_flash_cost, "raw": 0,
+               "H": mean([r["stats"].get("cost_usd") for r in s2 if r["cond"] == "G-hydrogen"]) or 0}
     rows3 = []
     for name in STAGE3:
         rs = [r for r in s3 if r["cond"] == name]
@@ -347,7 +369,7 @@ def main() -> None:
             "input": STAGE3[name]["input"],
             "cost_usd": mean([r["stats"].get("cost_usd") for r in rs]),
             "pipeline_cost_usd": round((mean([r["stats"].get("cost_usd") for r in rs]) or 0)
-                                       + (g_flash_cost if STAGE3[name]["input"] == "G" else 0), 5),
+                                       + s2_cost[STAGE3[name]["input"]], 5),
             "latency_s": mean([r["stats"].get("latency_s") for r in rs]),
             "input_tokens": mean([r["stats"].get("input_tokens") for r in rs]),
             "output_tokens": mean([r["stats"].get("output_tokens") for r in rs]),
@@ -390,8 +412,9 @@ def main() -> None:
     (OUT / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
 
     lines = [f"# 모델 비교 실측 {today} (반복 {REPEATS}회, 심사 {JUDGE_MODEL}/{JUDGE_EFFORT})", "",
-             f"2단계 입력 {len(pre2)}건, 3단계 입력 G={len(cands)}건(G-flash #1 결과) / raw={len(pre2)}건(2단계 생략). "
-             f"심사 비용 ${judge_cost}. 무관·중복·과거·섹션오류·중요누락은 심사 모델이 센 평균 건수(낮을수록 좋음).", "",
+             f"2단계 입력 {len(pre2)}건, 3단계 입력 G={len(cands)}건(G-flash #1 결과) / raw={len(pre2)}건(2단계 생략)"
+             + (f" / H={len(inputs['H'])}건(G-hydrogen #1 결과, 3단계 심사는 2단계 이전 전체 후보 기준)" if E2E else "") + ". "
+             + f"심사 비용 ${judge_cost}. 무관·중복·과거·섹션오류·중요누락은 심사 모델이 센 평균 건수(낮을수록 좋음).", "",
              "## 3단계 분류·요약", "",
              "| 조건 | 입력 | 3단계$ | 2+3단계$ | 지연s | 출력tok | 선정 | 중복 | 과거 | 무관 | 섹션오류 | 중요누락 | 요약(5) | 종합(10) | 반복일치 | 현행일치 | 오류 |",
              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
