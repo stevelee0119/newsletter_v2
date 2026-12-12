@@ -15,15 +15,15 @@
 
 국방·군 법무 및 법조 분야 종사자를 위한 일간 뉴스 브리핑을 **완전 자동으로** 생성·발송하는 시스템.
 
-- 매일 **05:30 KST에 실행을 시작**해 생성 완료 즉시 카카오톡·텔레그램으로 뉴스레터 발송(대기 로직 없음), **동시에 Notion에도 아카이브 동기화**. 2026-11-26 기준 05:30 KST 단일 트리거 + 즉시 발송 구조
+- 매일 **05:30 KST에 실행을 시작**해 생성 완료 즉시 텔레그램으로 뉴스레터 전문 발송(대기 로직 없음), 저장소 `newsletters/`에 아카이브 커밋. 2026-11-26 기준 05:30 KST 단일 트리거 + 즉시 발송 구조
 - 로컬 PC 전원 여부와 무관하게 동작 (**GitHub Actions** 클라우드 스케줄러 사용, 비용 0원)
-- 지정 키워드 52개를 구글 뉴스에서 검색 → **발송 시점 기준 24시간 이내 작성 기사만** 국내 언론 한정 수집 → **3단계 중복·과거 기사 필터링**(로컬 → Gemini → Claude) → 5개 섹션으로 분류 → 과거 작성 사례와 동일한 포맷으로 조판 → 발송
+- 지정 키워드 52개를 구글 뉴스에서 검색 → **발송 시점 기준 24시간 이내 작성 기사만** 국내 언론 한정 수집 → **3단계 중복·과거 기사 필터링**(로컬 → Gemini flash → Gemini 4 Neon) → 5개 섹션으로 분류 → 과거 작성 사례와 동일한 포맷으로 조판 → 발송
 
 ### 성공 기준
 1. 평일/주말 매일 05:30 KST 트리거 → 생성 완료 즉시 발송 (GitHub Actions `schedule` 이벤트 자체가 지연되면 수신도 그만큼 늦어짐 — §3.8 참조)
 2. 동일 사건 중복 기사 ≤ 5%, 24시간 초과 과거 기사 ≤ 5%
-3. 1회 실행 비용: Claude API 약 $0.1~0.2 수준(sonnet-5, 본문 발췌 500자 기준), 인프라 비용 0원, Gemini는 무료 티어로 충분(선택)
-4. 1회 실행 시간(수집~발송): 1분 내외 — 원문 본문 수집 단계가 대부분
+3. 1회 실행 비용: Gemini API 약 $0.30(2단계 flash ~$0.04 + 3단계 Neon ~$0.27, 2026-12-12 실측), 인프라 비용 0원
+4. 1회 실행 시간(수집~발송): 수 분 — 원문 본문 수집과 Neon 분류(약 80초)가 대부분
 
 ---
 
@@ -32,12 +32,12 @@
 | 결정 항목 | 선택 |
 |---|---|
 | 실행 환경 | GitHub Actions (무료, 전원 불필요) |
-| 카카오톡 발송 | 카카오 개발자 API "나에게 보내기" (본인 수신, 무료) |
-| 분류·최종 중복판단 | Claude API (기본 모델: `claude-sonnet-5`, thinking 비활성화, config에서 변경 가능) |
-| 콘텐츠 기반 중복·과거 기사 판단 | Gemini API (선택, 기본 모델 `gemini-3.5-flash`, `GEMINI_API_KEY` 미설정 시 건너뜀) |
+| 발송 채널 | 텔레그램 봇 (유일 채널, 2026-12-12 단일화) |
+| 분류·최종 중복판단 | Gemini API `gemini-4-neon`, 사고 수준 `MEDIUM`(2026-12-12 실측 후 Claude Sonnet에서 전환). 실패 시 같은 모델로 재시도만 하고 다른 모델로 대체하지 않음 |
+| 콘텐츠 기반 중복·과거 기사 판단 | Gemini API (`gemini-3.8-flash`, `GEMINI_API_KEY` 미설정 시 이 단계만 건너뜀) |
 | 뉴스 소스 | 구글 뉴스 RSS (한국판, API 키 불필요) |
 | 기사 시효 | 발송 시각 기준 **24시간 이내 작성** 기사만 포함, 원문 페이지 실제 발행 시각으로 2차 재검증 |
-| 아카이브 동기화 | 카카오톡 발송과 **동시에** Notion 데이터베이스에 페이지 생성 |
+| 아카이브 | 저장소 `newsletters/YYYY-MM-DD.md` 커밋 |
 
 ---
 
@@ -85,14 +85,15 @@
      b. `stale_ids`: 본문에 명시된 과거 날짜를 근거로, 새 진전 없이 재보도된 과거 기사(단순 배경 설명이나 오늘의 후속 진전 기사는 제외 — 애매하면 탈락시키지 않음)
    - API 실패(429/네트워크 오류 등) 시 경고 로그만 남기고 원본 후보 목록을 그대로 반환(그레이스풀 스킵)
    - 응답의 `usage_metadata`(입력·출력·사고 토큰)를 로그에 남긴다(비용 실측용, 2026-12-12)
-3. **3차 (Claude, `src/classify.py::classify`, 최종 안전망)**
+3. **3차 (Gemini 4 Neon, `src/classify.py::classify`, 최종 안전망)** — `classify_provider: anthropic`이면 아래 Claude 경로
    - 1·2차를 통과한 후보에 대해 섹션 분류·중요도 정렬과 **동시에** 같은 중복/과거 기사 판단을 마지막으로 한 번 더 수행(1·2차가 완벽하지 않으므로)
    - 페이로드: id, 제목, 언론사, 검색 키워드, 본문 발췌(2차와 동일한 `_content_excerpt`, 500자)
    - `thinking: {"type": "disabled"}` 명시 — sonnet-5는 thinking이 기본 활성화라 비활성화하지 않으면 `max_tokens`를 소진해 응답이 비는 문제가 있었음(§6 리스크 참조)
-   - (2026-12-12) 사고 설정을 config로 선택 가능: `classify_thinking`(`off` 기본 = 위 폴백 체인 / `adaptive`), `classify_effort`(`output_config.effort`), `classify_max_tokens`(기본 8000). 호출은 스트리밍(`messages.stream` → `get_final_message`)으로 해 출력 한도를 키워도 요청 시간 제한에 걸리지 않는다
+   - (2026-12-12) Gemini 경로(`_classify_gemini`, 현재 운영): Claude 경로와 같은 지시문·JSON 스키마·입력을 `client.models.generate_content`(`system_instruction`, `response_json_schema`, `thinking_config.thinking_level`)로 보낸다. `genai.Client`는 변수로 잡아 둬야 한다(체인 호출 시 Client가 회수되며 HTTP 클라이언트가 닫혀 요청 전에 실패). 429·5xx·네트워크 오류·빈 응답·JSON 이상·필드 누락이면 같은 모델로 `gemini_classify_attempts`(3)회까지 15초·30초 간격 재시도, 그 밖의 오류(인증·요청 형식)는 바로 실패. `classify_fallback: false`라 최종 실패 시 Claude로 대체하지 않고 예외 → 워크플로 실패
+   - (2026-12-12) Claude 경로 사고 설정을 config로 선택 가능: `classify_thinking`(`off` 기본 = 위 폴백 체인 / `adaptive`), `classify_effort`(`output_config.effort`), `classify_max_tokens`(기본 8000). 호출은 스트리밍(`messages.stream` → `get_final_message`)으로 해 출력 한도를 키워도 요청 시간 제한에 걸리지 않는다
 
 ### 3.4 분류 (Classifier) — `src/classify.py`
-- Claude API 1회 호출 (structured output, JSON 스키마 강제)로 섹션 배치 + 중요도 정렬 + 중복/과거 기사 최종 확인 + 무관 기사 탈락 + 하루 요약을 동시 수행
+- 분류 모델(현재 Gemini 4 Neon) 1회 호출 (structured output, JSON 스키마 강제)로 섹션 배치 + 중요도 정렬 + 중복/과거 기사 최종 확인 + 무관 기사 탈락 + 하루 요약을 동시 수행
 - 섹션 구조 (과거 사례와 동일):
   - 1️⃣ 5대 특검 분야
   - 2️⃣ 국방·군 법무 동향 — [국방 일반] [북한·한미동맹] [방산·미래전 등] [국제·국제법 등]
@@ -100,13 +101,13 @@
   - 4️⃣ 🧑‍⚖️ 오늘의 주요 판결
   - 5️⃣ 🗓️ 오늘의 주요 일정 종합 (+ 고정 링크: 네이버 주요사설)
 - 서브섹션별 최대 기사 수는 config(`section_limits`)에서 관리
-- **`daily_summary`**: 같은 호출에서 오늘 전체 기사 중 가장 중요한 흐름을 130자 이내 한국어 한 문장으로 요약(구체적 사건·인물 중심, 상투적 문구 금지) — 카카오톡 요약 텍스트에 그대로 노출됨. 추가 API 호출 없이 분류 호출 1회에 통합
+- **`daily_summary`**: 같은 호출에서 오늘 전체 기사 중 가장 중요한 흐름을 130자 이내 한국어 한 문장으로 요약(구체적 사건·인물 중심, 상투적 문구 금지) — 분류 호출 1회에 통합. 현재 발송본에는 쓰지 않음(스키마 유지)
 
 ### 3.5 조판 (Formatter) — `src/format_newsletter.py`
 - 과거 작성 사례 포맷 재현: `🗞️ ['26. 8. 1.(금) 국방·법무 주요 뉴스 브리핑] 🗞️`, 섹션 이모지, `• 제목(언론사)` + 링크, 말미 `//끝//`
 - 산출물 2종:
   - `newsletters/YYYY-MM-DD.md` — 저장소에 커밋되는 전문 아카이브
-  - `out/summary.txt` — 카카오용 요약(`format_summary`): 헤드라인 + `daily_summary` + `▶ 전체 보기: <링크>`. **링크는 항상 예산을 먼저 확보**해 200자 제한 안에서 절대 잘리지 않도록 하고, 남는 길이만큼만 daily_summary를 채움(초과 시 말줄임표로 자름)
+  - `out/newsletter.txt` — 텔레그램 발송용 전문(아카이브와 같은 내용)
 
 ### 3.6 신선도 이중 검증 (`filter_resolved_freshness`)
 Google News의 `pubDate`는 원문 재크롤링/업데이트 시점으로 갱신되어 실제 최초 발행일보다 최신으로 표시되는 경우가 있다. 분류 완료 후 최종 선정된 기사에 대해 다음 순서로 재검증한다:
@@ -116,18 +117,10 @@ Google News의 `pubDate`는 원문 재크롤링/업데이트 시점으로 갱신
 3. 둘 다 못 구하면(추출 실패) 통과시킨다 — 수집 단계에서 이미 Google `pubDate` 기준 24시간 이내로 필터링된 상태이므로
 
 ### 3.7 발송 (Deliverer) — `src/deliver.py`
-- **카카오톡 (1순위)**: `나에게 보내기` API, `object_type: "text"` 템플릿(200자 제한).
-  - `text` 필드: 헤드라인 + daily_summary + **링크를 텍스트로도 그대로 노출**(카카오톡이 URL을 자동 하이퍼링크 처리하므로 버튼 렌더링 여부와 무관하게 항상 보이도록)
-  - `buttons` 배열(1개, `title: "전체 보기"`)로 버튼도 함께 제공 — 레거시 `button_title` 단일 필드 대신 사용(카카오 문서상 더 최신 필드이며 `buttons`가 우선 적용됨)
-  - 액세스 토큰은 리프레시 토큰으로 매회 자동 갱신, 갱신된 리프레시 토큰은 GitHub Secret에 자동 재저장(GH_PAT 설정 시) → 무인 운영 가능
-- **텔레그램 (2순위)**: 봇 API로 **전문(full text)** 발송 (4,000자 상한 기준 완결된 기사 항목·섹션 경계 단위로 분할해 제목-URL 분리나 빈 섹션 헤더 고립을 방지하고, 다중 청크 전송 시 청크 간 0.5초 간격 유지 및 청크별 지수 백오프 재시도 적용)
-- **Notion 동기화 (카카오톡과 동시 실행)**: 카카오 발송 시도와 같은 시점에 Notion 데이터베이스에 당일 뉴스레터 페이지를 생성(전문을 문단 블록으로 변환, 100블록 초과 시 자동 배치 추가). 아카이브 목적이므로 실패해도 카카오·텔레그램 발송 성공 여부에는 영향 없음(별도 로그만 남김)
-- **전 채널 HTTP 자동 재시도**: 카카오·텔레그램·Notion·GitHub Secret 갱신 호출은 모두 `ConnectionResetError`·`Timeout` 등 일시적 네트워크 오류 및 HTTP `429`/`5xx` 응답 시 새 TCP 연결(`Connection: close`)로 최대 4회 지수 백오프(1.5→3.0→6.0초, `429`는 `Retry-After`/`retry_after` 우선) 재시도
-- 발송 모드 (env `DELIVERY_MODE`, `workflow_dispatch`의 `delivery_mode` 입력으로 선택 가능):
-  - `all` (기본): 카카오+Notion 동시 시도 후 텔레그램도 발송
-  - `fallback`: 카카오 시도 → 실패 시에만 텔레그램 (Notion은 `all`/`fallback`에서 항상 동시 시도)
-  - `telegram` / `notion`: 해당 채널 단독 발송 (`workflow_dispatch`에서 `force=false`와 함께 선택 시 재생성이나 타 채널 중복 발송 없이 기존 `newsletters/YYYY-MM-DD.md` 아카이브로 해당 채널만 재발송)
-- **수신 채널(카카오톡·텔레그램) 모두 실패 시**(단독 모드일 때는 해당 채널 실패 시) 워크플로 실패 처리. 기본/폴백 모드에서 Notion 실패는 수신 실패로 간주하지 않음
+- **텔레그램 (유일 채널)**: 봇 API로 **전문(full text)** 발송 (4,000자 상한 기준 완결된 기사 항목·섹션 경계 단위로 분할해 제목-URL 분리나 빈 섹션 헤더 고립을 방지하고, 다중 청크 전송 시 청크 간 0.5초 간격 유지 및 청크별 지수 백오프 재시도 적용)
+- **HTTP 자동 재시도**: 텔레그램 호출은 `ConnectionResetError`·`Timeout` 등 일시적 네트워크 오류 및 HTTP `429`/`5xx` 응답 시 새 TCP 연결(`Connection: close`)로 최대 4회 지수 백오프(1.5→3.0→6.0초, `429`는 `Retry-After`/`retry_after` 우선) 재시도
+- **당일분 재발송**: `workflow_dispatch`에서 `force=false`, `resend=true`면(env `RESEND_ARCHIVE`) 재생성 없이 기존 `newsletters/YYYY-MM-DD.md` 아카이브를 텔레그램으로 다시 보낸다
+- 텔레그램 발송이 실패하면 워크플로 실패 처리
 
 ### 3.8 스케줄링 (05:30 트리거 + 즉시 발송, 2026-11-26 조정)
 GitHub Actions `schedule` 이벤트는 `workflow_dispatch`(API 직접 트리거, 실측 수 초 내 시작)와 달리 별도의
@@ -156,10 +149,10 @@ GitHub Actions (cron 05:30 KST 1회)
  ├─ 2. dedupe        : 로컬 유사도 클러스터링(rapidfuzz+특이단어) ──> 후보 ≤185건
  ├─ 3. resolve_links : 후보 전체의 원문 링크·본문 전체·실제 발행 시각 복원(병렬)
  ├─ 4. gemini dedupe : (선택) 본문 기반 중복 묶기 + 과거 기사 판단
- ├─ 5. classify      : Claude API 1회 호출 (분류+중복/과거기사 최종확인+정렬+daily_summary, JSON 강제)
+ ├─ 5. classify      : Gemini 4 Neon 1회 호출 (분류+중복/과거기사 최종확인+정렬+daily_summary, JSON 강제, 일시 오류 재시도·대체 없음)
  ├─ 6. freshness     : 최종 선정 기사의 실제 발행 시각 2차 재검증
  ├─ 7. format        : 뉴스레터 조판 ──> newsletters/YYYY-MM-DD.md 커밋
- └─ 8. deliver       : 생성 완료 즉시(대기 없음) 카카오 "나에게 보내기"(요약+링크, 텍스트+버튼) + Notion 동기화(동시) + 텔레그램(전문)
+ └─ 8. deliver       : 생성 완료 즉시(대기 없음) 텔레그램(전문)
 ```
 
 | 구성요소 | 파일 |
@@ -167,12 +160,12 @@ GitHub Actions (cron 05:30 KST 1회)
 | 설정(키워드·섹션·상한·언론사순위·모델) | `config.yaml` |
 | 수집·링크복원·본문추출·신선도재검증 | `src/collect.py` |
 | 1차 로컬 중복 제거 + 2차 Gemini 콘텐츠 필터 | `src/dedupe.py` |
-| 3차 분류 (Claude API, 최종 안전망) | `src/classify.py` |
+| 3차 분류 (Gemini 4 Neon, 최종 안전망; Claude 경로 선택 가능) | `src/classify.py` |
 | 조판 | `src/format_newsletter.py` |
-| 발송 (카카오·텔레그램·Notion·시크릿 갱신) | `src/deliver.py` |
+| 발송 (텔레그램) | `src/deliver.py` |
 | 오케스트레이션 (generate / send) | `src/main.py` |
 | 스케줄러 | `.github/workflows/newsletter.yml` |
-| 카카오 최초 토큰 발급 도우미 | `scripts/kakao_auth.py` |
+| 모델 비교 실측 | `scripts/eval_models.py`, `.github/workflows/model-eval.yml` |
 
 ### 주요 Python 의존성 (`requirements.txt`)
 | 패키지 | 용도 |
@@ -180,32 +173,26 @@ GitHub Actions (cron 05:30 KST 1회)
 | `requests` | HTTP (RSS, 링크 해석, 본문 fetch, 각 API 호출) |
 | `PyYAML` | config.yaml 로드 |
 | `rapidfuzz` | 1차 로컬 중복 제거 유사도 계산 |
-| `anthropic` | Claude API (분류) |
-| `google-genai` | Gemini API (2단계 콘텐츠 필터, 선택) |
+| `anthropic` | Claude API (측정 스크립트·`classify_provider: anthropic` 경로) |
+| `google-genai` | Gemini API (2단계 콘텐츠 필터 + 3단계 분류) |
 | `trafilatura` | 원문 페이지에서 본문 전체 추출 |
-| `PyNaCl` | GitHub Secret 암호화(libsodium sealed box) |
 | `googlenewsdecoder` | 구글 뉴스 리다이렉트 링크 디코딩 |
 
 ### 필요한 GitHub Secrets
 | Secret | 용도 | 필수 |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | Claude API (분류) | ✅ |
-| `GEMINI_API_KEY` | Gemini API (2단계 콘텐츠 필터) | 선택 |
-| `KAKAO_REST_API_KEY` | 카카오 앱 REST 키 | 카카오 사용 시 |
-| `KAKAO_REFRESH_TOKEN` | 카카오 토큰 자동 갱신 | 카카오 사용 시 |
-| `KAKAO_CLIENT_SECRET` | 카카오 앱의 [카카오 로그인 > 보안]에서 Client Secret이 활성화된 경우 | 해당 시에만 |
-| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | 텔레그램 발송 | 텔레그램 사용 시 |
-| `NOTION_API_KEY` | Notion 인테그레이션 토큰 | Notion 사용 시 |
-| `NOTION_DATABASE_ID` | 동기화 대상 Notion 데이터베이스 ID | Notion 사용 시 |
-| `GH_PAT` | 카카오 리프레시 토큰 회전 시 Secret 자동 갱신 | 권장 |
+| `GEMINI_API_KEY` | Gemini API (2단계 필터 + 3단계 분류) | ✅ |
+| `ANTHROPIC_API_KEY` | Claude API (모델 비교 측정·Claude 경로) | 측정 시 |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | 텔레그램 발송 | ✅ (없으면 발송 건너뜀) |
 
 ### 주요 config.yaml 키
 | 키 | 설명 | 기본값 |
 |---|---|---|
-| `model` | 분류에 사용할 Claude 모델 | `claude-sonnet-5` |
-| `classify_provider` | 3단계 분류 공급자 `anthropic`/`gemini`. `gemini`이면 실패(키 없음·API 오류·응답 필드 누락) 시 `model`(Claude)로 자동 대체 | `anthropic` |
-| `classify_fallback` | `false`면 Gemini 분류 실패 시 Claude로 대체하지 않고 예외를 낸다. 측정 스크립트는 항상 `false`로 돌린다(대체된 결과는 측정 실패) | `true` |
-| `gemini_classify_model` | `classify_provider: gemini`일 때 분류 모델 | `gemini-4-neon` |
+| `model` | `classify_provider: anthropic`일 때 분류 Claude 모델 | `claude-sonnet-5-5` |
+| `classify_provider` | 3단계 분류 공급자 `anthropic`/`gemini` (config 현재값 `gemini`, 키 미지정 시 `anthropic`) | `gemini` |
+| `classify_fallback` | `false`면 Gemini 분류 실패(재시도 후) 시 Claude로 대체하지 않고 예외를 낸다(워크플로 실패로 드러남). 측정 스크립트도 항상 `false`. `true`면 `model`(Claude)로 대체 | `false`(키 미지정 시 `true`) |
+| `gemini_classify_attempts` / `gemini_classify_retry_delay` | Gemini 분류 일시 오류 시 같은 모델 재시도 횟수(총 시도)·첫 대기(초, 이후 2배) | `3` / `15` |
+| `gemini_classify_model` / `gemini_classify_thinking_level` | `classify_provider: gemini`일 때 분류 모델·사고 수준 | `gemini-4-neon` / `MEDIUM` |
 | `gemini_classify_thinking_level` | Gemini 분류 사고 수준(`thinking_config.thinking_level`) | `MEDIUM` |
 | `gemini_content_filter` | `false`이면 2단계 Gemini 콘텐츠 필터 생략 | `true` |
 | `classify_thinking` | 분류 사고 설정 `off`/`adaptive` (선택) | `off` |
@@ -250,9 +237,7 @@ GitHub Actions (cron 05:30 KST 1회)
 |---|---|
 | "가장 열람 많은 기사" 판단 | RSS는 조회수를 제공하지 않음 → **주요 언론사 순위 + 기사 상세도**를 대리 지표로 사용 |
 | naver.me 단축링크 | 네이버 비공식 단축 API가 없어 재현 불가 → 언론사 원문 링크 사용 |
-| 카카오 텍스트 200자 제한 | 요약+링크는 항상 링크 우선 예산 확보, 전문은 텔레그램/GitHub 아카이브로 제공 |
 | **GitHub Actions `schedule` 지연 (계속 악화, 2026-10-09 설계 단순화)** | 목표 시각을 05:40→05:27로 앞당겨도, 05:27~05:55 4회 분산+06:28 대기+06:45 백업으로 버퍼를 키워도 지연 폭(53→53→66→73→80→92분+)이 줄지 않음을 실측 확인 — `workflow_dispatch`는 매번 수 초 내 시작되는 반면 `schedule`은 별도의 정체된 큐를 타는 것으로 판단(목표 시각·복잡도와 무관). 사용자 요청으로 "06:30 이전 수신 보장" 목표를 내려놓고 06:30 단일 트리거+즉시 발송으로 단순화(§3.8) — 지연 시 수신도 그만큼 늦어짐을 감수. 근본 해결책(외부 스케줄러의 `workflow_dispatch` 직접 호출)은 검토됐으나 외부 서비스 의존성 때문에 미적용 |
-| 카카오 리프레시 토큰 만료(2개월) | 매 실행 시 갱신, 회전된 토큰 자동 재저장(GH_PAT). 미설정 시 텔레그램으로 갱신 안내 발송 |
 | **구글 뉴스 링크 복원 전면 실패(2026-09-23 발견)** | `requirements.txt`가 `googlenewsdecoder>=0.1.6`로 상한 없이 고정돼 있어, 0.1.x→0.2.x로 라이브러리가 올라가며 반환 dict 키가 `status`→`success`로 바뀐 걸 코드가 반영 못 해 매 실행 100% 실패(예외 없이 조용히 폴백만 탐→그마저 RSS 링크는 실제 302 리다이렉트가 아니라 무력) → `result.get("status")`를 `result.get("success")`로 수정, `googlenewsdecoder`를 `>=0.2.1,<0.3`로 상한 고정, 미해결 건수를 `log.warning`으로 노출해 재발 시 즉시 드러나도록 함 |
 | **의존성 무제한 상한이 조용한 회귀의 근본 원인** | 위 사고 조사 중 `anthropic`(요구사항 `>=0.60`이었으나 실제 설치는 1.8.0), `google-genai`(`>=0.3`이었으나 실제 2.25.0)도 상한 없이 메이저 버전을 여러 차례 건너뛰어온 걸 확인 — 매 실행 `pip install`이 그 시점 최신 버전을 새로 받아오는 구조라 언제든 같은 유형의 무통보 회귀가 재발할 수 있음. **정책**: `requirements.txt`의 모든 의존성에 다음 메이저 버전(0.x대는 다음 마이너) 상한을 걸어 현재 검증된 버전대로 고정(2026-09-23) — 라이브러리가 상한을 넘는 새 버전을 내면 조용히 깨지는 대신 CI의 `pip install` 자체가 실패해 드러남. 트레이드오프: 버그 수정·보안 패치를 받으려면 상한을 의도적으로 올리고 재검증하는 작업이 필요(자동으로 따라가지 않음) |
 | **간접 의존성 충돌 및 구글 뉴스 링크 복원 전면 재발(2026-10-04 발견)** | 직접 의존성만 상한을 걸었으나, `googlenewsdecoder`의 하위 의존성인 `selectolax`가 상한 없이 방치되어 2026-10-03 15:23(UTC) 배포된 `selectolax 1.0.0`(구형 파서 삭제)으로 자동 업그레이드됨 → `googlenewsdecoder` import 시 `ImportError`로 모듈 로드가 무력화되어 10/04~10/06 3일간 모든 링크가 구글 긴 링크로 노출됨. **대응**: (1) `requirements.txt`에 `selectolax>=0.4.12,<1.0`을 직접 명시해 상한 고정, (2) `src/collect.py`에 외부 라이브러리 없이 `requests`와 정규식만으로 Google RPC를 직접 호출해 원문 URL을 복원하는 **자체 내장 디코더(`_decode_google_news_standalone`)**를 2차 안전망으로 탑재하여 향후 라이브러리 고장 시에도 100% 자립 복원 가능하도록 개선 |
@@ -265,40 +250,30 @@ GitHub Actions (cron 05:30 KST 1회)
 | **sonnet-5 / 최신 Claude 모델 thinking 정책 변경 대응** | sonnet-5 계열은 thinking이 기본 활성화라 비활성화하지 않으면 `max_tokens`를 소진해 빈 응답(StopIteration)으로 실패할 수 있음. 최신 모델(sonnet-5-5 등)에서는 `thinking: {"type": "disabled"}` 대신 `thinking: {"type": "between_tools"}`를 요구(400 Bad Request)하므로, `classify.py`에서 `between_tools` → `disabled` → 파라미터 제외 순으로 유연한 순차 폴백 구조를 적용해 버전 간 호환성 확보 |
 | **Gemini 무료 할당량 0 문제** | 일부 Google Cloud 프로젝트/계정에서 새 프로젝트로 키를 재발급해도 `quota_limit_value: 0`이 지속되는 사례 확인(결제 계정 연결·1시간 경과 후에도 미해결, 최종적으로 키를 재발급하자 해소) → 코드는 이 경우도 그레이스풀 스킵으로 처리하므로 나머지 파이프라인엔 영향 없음. 해결은 SETUP.md 참조 |
 | **Gemini 모델 버전 노후화(404)** | 신규 발급 키/프로젝트에서는 구버전 모델이 "no longer available to new users"로 404를 반환하는 사례 확인(`gemini-2.5-flash` → `gemini-3.5-flash`로 대응) → `gemini_model` config 값을 계정에서 실제 사용 가능한 모델로 주기적으로 갱신 필요, 확인 안 되면 이 역시 그레이스풀 스킵 |
-| Notion 데이터베이스 title 속성명 상이 | 사용자마다 "이름"/"Name" 등으로 다를 수 있어, 매 실행 시 DB 스키마를 조회해 title 타입 속성을 동적으로 탐지 |
-| Notion API 블록 수 제한(요청당 100개) | 전문을 문단 블록으로 변환 후 최초 100개는 페이지 생성 시, 나머지는 100개씩 배치로 append |
 | **원문 페이지 접근 실패(봇 차단 등)** | `resolve_links`가 개별 기사 단위로 실패해도 예외 전파 없이 `full_text`/`page_published`를 `None`으로 남기고 계속 진행 — 해당 기사는 RSS 요약(description) 및 Google `pubDate` 기준으로만 판단됨(신뢰도 하락은 감내) |
-| **텔레그램 2번째 청크 `ConnectionResetError` 및 분할 경계 누락(2026-12-05·12-10 발견)** | 전문이 4,000자를 넘어 2개 청크로 분할 발송될 때 (1) 첫 청크 전송 직후 연속 호출된 두 번째 `requests.post`에서 `ConnectionResetError(104, 'Connection reset by peer')`가 간헐적으로 발생해 재시도 없이 루프가 중단되면서 뒷부분(12/10은 5번 일정 섹션 본문 전체)만 누락되었고, (2) 단순 줄바꿈(`\n`) 기준 분할이라 섹션 제목만 1번 청크 말미에 고립되거나 기사 제목과 URL 줄이 1·2번 청크로 찢어지는 현상(12/02·03·05)이 함께 확인됨. **대응**: (1) `src/deliver.py`에 `_request_with_retry`(일시적 연결·타임아웃 오류 및 HTTP `429`/`5xx` 발생 시 `Connection: close`로 새 연결을 열어 최대 4회 지수 백오프 재시도)를 도입해 청크별 개별 재시도 및 전 채널 API 호출에 공통 적용, (2) 다중 청크 간 0.5초 간격 유지 및 `_split_text`가 완결된 기사(URL 줄/단일 불릿) 뒤·섹션 경계에서만 분할하도록 개선, (3) `workflow_dispatch`에 `delivery_mode`(`telegram`/`notion`) 단독 재발송 옵션을 추가해 타 채널 중복 발송이나 재생성 없이 기존 당일 아카이브로 즉시 복구 가능하도록 보강 |
+| **텔레그램 2번째 청크 `ConnectionResetError` 및 분할 경계 누락(2026-12-05·12-10 발견)** | 전문이 4,000자를 넘어 2개 청크로 분할 발송될 때 (1) 첫 청크 전송 직후 연속 호출된 두 번째 `requests.post`에서 `ConnectionResetError(104, 'Connection reset by peer')`가 간헐적으로 발생해 재시도 없이 루프가 중단되면서 뒷부분(12/10은 5번 일정 섹션 본문 전체)만 누락되었고, (2) 단순 줄바꿈(`\n`) 기준 분할이라 섹션 제목만 1번 청크 말미에 고립되거나 기사 제목과 URL 줄이 1·2번 청크로 찢어지는 현상(12/02·03·05)이 함께 확인됨. **대응**: (1) `src/deliver.py`에 `_request_with_retry`(일시적 연결·타임아웃 오류 및 HTTP `429`/`5xx` 발생 시 `Connection: close`로 새 연결을 열어 최대 4회 지수 백오프 재시도)를 도입해 청크별 개별 재시도 및 텔레그램 API 호출에 적용, (2) 다중 청크 간 0.5초 간격 유지 및 `_split_text`가 완결된 기사(URL 줄/단일 불릿) 뒤·섹션 경계에서만 분할하도록 개선, (3) `workflow_dispatch`에서 재생성 없이 기존 당일 아카이브로 텔레그램 재발송할 수 있게 보강(현재 `resend` 입력) |
 | **공용 러너 IP의 `news.google.com` `HTTP 429` 속도 제한으로 인한 키워드·링크 복원 일부 누락(2026-12-02·12-10 발견)** | GitHub Actions 공용 러너 IP에서 83개 키워드 RSS 병렬 수집(`workers=8`) 직후 후보 ~140건의 구글 뉴스 링크 복원(`workers=12`, 기사당 2회 이상 연속 호출)이 백오프 없이 몰리면서 간헐적으로 일부 키워드 수집과 링크 복원이 `429 Too Many Requests`로 실패해 긴 `news.google.com/rss/articles/...` 링크가 본문에 그대로 노출됨. **대응**: (1) `src/collect.py`에 `news.google.com` 전용 `_google_news_request`(공유 세마포어 동시성 4·요청 간 최소 0.1초 간격·한 스레드 `429` 감지 시 전체 워커 공유 쿨다운 및 최대 4회 지수 백오프 재시도)를 도입, (2) `collect_all`과 `resolve_links` 모두 1차 실패분에 대해 3초 쿨다운 후 저속(`workers=2`) 2차 재시도 패스를 추가, (3) Gemini·Claude 호출(~30~50초 자연 쿨다운) 직후 최종 선정 기사에 미복원 링크가 남아 있으면 `generate()`에서 마지막으로 한 번 더 복원 재시도 |
 
 ---
 
-## 7. Notion 연동 세부사항
-
-- **트리거**: `deliver()` 오케스트레이션 내에서 카카오톡 발송과 같은 시점에 `send_notion()` 호출 (`all`/`fallback` 모드에서 항상 시도, `telegram` 단독 재발송 모드에서는 생략)
-- **인증**: Notion Internal Integration 토큰(`NOTION_API_KEY`) + 대상 데이터베이스 ID(`NOTION_DATABASE_ID`). 사용자가 Notion에서 인테그레이션을 데이터베이스(또는 워크스페이스)에 "연결"해야 함(SETUP.md 참조)
-- **페이지 생성**: 데이터베이스의 title 속성에 `YYYY-MM-DD 국방·법무 주요 뉴스 브리핑` 제목 설정, 본문은 발송 전문을 줄 단위 문단 블록으로 변환하여 첨부
-- **실패 처리**: Notion 동기화 실패는 로그로만 기록하고 워크플로 전체 실패로 취급하지 않음(카카오·텔레그램이 실제 수신 채널이므로)
-
----
-
-## 8. 마일스톤
+## 7. 마일스톤
 
 | 단계 | 내용 | 상태 |
 |---|---|---|
 | M1 | PRD 확정 | 본 문서 |
 | M2 | 수집·중복제거·분류·조판 파이프라인 구현 | v1.0 포함 |
-| M3 | 카카오·텔레그램 발송 + 토큰 자동 갱신 | v1.0 포함 |
+| M3 | 텔레그램 발송 | v1.0 포함 |
 | M4 | GitHub Actions 스케줄 + 백업 크론 | v1.0 포함 |
-| M5 | Notion 동기화 + 24시간 시효 필터 + 판결 키워드 추가 | v1.1 포함 |
-| M6 | 사용자 설정(카카오 앱 생성, Notion 인테그레이션, Secrets 등록) — SETUP.md 참조 | 사용자 작업 |
-| M7 | sonnet-5 전환(thinking 비활성화) + 카카오 링크 텍스트 노출 + daily_summary | v2.0 포함 |
+| M5 | 24시간 시효 필터 + 판결 키워드 추가 | v1.1 포함 |
+| M6 | 사용자 설정(Gemini 키·텔레그램 봇·Secrets 등록) — SETUP.md 참조 | 사용자 작업 |
+| M7 | sonnet-5 전환(thinking 비활성화) + daily_summary | v2.0 포함 |
 | M8 | 3단계 필터링(로컬 특이단어 신호 + Gemini 콘텐츠 필터 + Claude 최종 안전망) + 신선도 이중 검증(페이지 메타태그) | v2.0 포함 |
-| 추후 | 임시 서브섹션 운영, 수신자 확대(카카오 채널), 품질 튜닝, Gemini 할당량 이슈 해결 후 비용 재측정 | 백로그 |
+| M9 | 3단계 분류 Gemini 4 Neon(MEDIUM) 전환(대체 경로 없음, 같은 모델 재시도) + 발송 채널 텔레그램 단일화 — 2026-12-12 모델 비교 실측 근거 | v3.0 |
+| 추후 | 임시 서브섹션 운영, 수신자 확대, 품질 튜닝, 2단계 hydrogen 전환 측정 | 백로그 |
 
 ---
 
-## 9. 문서 동기화 원칙
+## 8. 문서 동기화 원칙
 
 프로그램(코드·설정·워크플로)이 바뀌면 아래 세 문서 중 영향받는 부분을 함께 갱신한다 — 순서는 상관없지만 같은 커밋/작업 단위에서 처리한다.
 

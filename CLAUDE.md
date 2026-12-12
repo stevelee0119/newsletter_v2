@@ -20,7 +20,7 @@
 - 이 저장소는 GitHub Actions(`daily-newsletter` 워크플로)로 매일 자동 실행된다. 코드 변경 후
   실제 동작을 확인하려면: 오늘자 `newsletters/YYYY-MM-DD.md`가 이미 있으면 지우고 커밋 →
   `workflow_dispatch`로 재실행 → 로그 확인(당일분이 존재하면 생성 단계가 스킵되어 가짜 성공이 될 수 있음).
-- Kakao·Notion·Telegram·Gemini는 모두 필수 Secret이 없으면 그레이스풀 스킵하도록 설계되어
+- Telegram·Gemini 2단계 필터는 필수 Secret이 없으면 그레이스풀 스킵하도록 설계되어
   있다 — 이 패턴을 새 선택적 연동에도 유지할 것.
 
 ## 종속성 업데이트 점검 규칙 (2026-12-11 사용자 지시)

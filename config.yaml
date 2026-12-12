@@ -8,6 +8,16 @@
 # 실측 토큰 기준 월 예상 비용 ~$4, haiku 대비 중복/분류 판단 품질이 더 좋음.
 model: "claude-sonnet-5-5"
 
+# 3단계(섹션 분류·요약) 공급자 — 2026-12-12 실측 결과 Gemini 4 Neon(사고 수준 MEDIUM)으로 전환.
+# 대체 경로 없음(classify_fallback: false): Neon이 재시도(gemini_classify_attempts)까지 실패하면
+# 워크플로가 실패로 끝나 GitHub 알림으로 드러난다. 위 model(Claude)은 classify_provider를
+# anthropic으로 되돌릴 때만 쓰인다.
+classify_provider: "gemini"
+gemini_classify_model: "gemini-4-neon"
+gemini_classify_thinking_level: "MEDIUM"
+classify_fallback: false
+gemini_classify_attempts: 3
+
 # Gemini 2단계 콘텐츠 중복 필터에 사용할 모델 (GEMINI_API_KEY 미설정 시 건너뜀)
 gemini_model: "gemini-3.8-flash"
 

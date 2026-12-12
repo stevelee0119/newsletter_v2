@@ -70,7 +70,7 @@ SYSTEM_PROMPT = """당신은 국방·법무 분야 일간 뉴스 브리핑의 �
 8. 결과는 섹션 키별 기사 id 배열(JSON)과 daily_summary 필드로 출력한다. 존재하지 않는 id를 만들지 마라.
 9. daily_summary: 오늘 전체 기사 중 가장 중요한 흐름을 하나의 자연스러운 한국어 문장으로
    요약하라. 130자 이내, 구체적 사건·인물 중심으로 쓰고 "다양한 소식이 있었다" 같은
-   상투적 문구는 쓰지 마라. 카카오톡 푸시 알림에 그대로 노출되는 문장이다."""
+   상투적 문구는 쓰지 마라."""
 
 
 def _schema() -> dict:
@@ -153,6 +153,42 @@ def classify(
     return _classify_claude(candidates, config, stats)
 
 
+def _gemini_retryable(e: Exception) -> bool:
+    """재시도할 오류: 429·5xx, 네트워크 오류, 빈 응답·JSON 이상·필드 누락(같은 요청 재시도로 풀릴 수 있음)."""
+    code = getattr(e, "code", None)
+    if isinstance(code, int):
+        return code == 429 or code >= 500
+    name = type(e).__name__
+    return isinstance(e, (json.JSONDecodeError, _GeminiResponseError)) or any(
+        k in name for k in ("Timeout", "Connect", "Network", "RemoteProtocol", "ReadError")
+    )
+
+
+class _GeminiResponseError(RuntimeError):
+    """Gemini 분류 응답이 비었거나 필드가 빠졌을 때."""
+
+
+def _gemini_call(client, model: str, level: str, candidates: list[dict], limits: dict):
+    response = client.models.generate_content(
+        model=model,
+        contents="기사 목록:\n" + json.dumps(_payload(candidates), ensure_ascii=False),
+        config={
+            "system_instruction": _system(limits),
+            "response_mime_type": "application/json",
+            "response_json_schema": _schema(),
+            "thinking_config": {"thinking_level": level},
+        },
+    )
+    text = response.text
+    if not text:
+        raise _GeminiResponseError("Gemini 분류 응답이 비어 있습니다")
+    result = json.loads(text)
+    missing = [k for k in (*SECTION_KEYS, "daily_summary") if k not in result]
+    if missing:
+        raise _GeminiResponseError(f"Gemini 분류 응답에 필드 누락: {missing}")
+    return response, result
+
+
 def _classify_gemini(
     candidates: list[dict], config: dict, stats: dict | None = None
 ) -> tuple[dict[str, list[dict]], str]:
@@ -169,23 +205,19 @@ def _classify_gemini(
     # Client를 변수로 잡아 둔다: 체인 호출하면 Client가 먼저 회수되며 내부 HTTP 클라이언트가 닫혀
     # "Cannot send a request, as the client has been closed"로 실패한다(2026-12-12 확인 측정에서 발견).
     client = genai.Client(api_key=api_key)
-    response = client.models.generate_content(
-        model=model,
-        contents="기사 목록:\n" + json.dumps(_payload(candidates), ensure_ascii=False),
-        config={
-            "system_instruction": _system(limits),
-            "response_mime_type": "application/json",
-            "response_json_schema": _schema(),
-            "thinking_config": {"thinking_level": level},
-        },
-    )
-    text = response.text
-    if not text:
-        raise RuntimeError("Gemini 분류 응답이 비어 있습니다")
-    result = json.loads(text)
-    missing = [k for k in (*SECTION_KEYS, "daily_summary") if k not in result]
-    if missing:
-        raise RuntimeError(f"Gemini 분류 응답에 필드 누락: {missing}")
+    attempts = max(1, int(config.get("gemini_classify_attempts", 3)))
+    delay = float(config.get("gemini_classify_retry_delay", 15))
+    for attempt in range(1, attempts + 1):
+        try:
+            response, result = _gemini_call(client, model, level, candidates, limits)
+            break
+        except Exception as e:
+            # 같은 모델로만 다시 시도한다(다른 모델로 대체하지 않음). 영구 오류(인증·요청 형식)는 바로 낸다.
+            if attempt >= attempts or not _gemini_retryable(e):
+                raise
+            wait = delay * (2 ** (attempt - 1))
+            log.warning("Gemini 분류 일시 오류 (시도 %d/%d) — %.0f초 후 재시도: %s", attempt, attempts, wait, str(e)[:200])
+            time.sleep(wait)
     u = getattr(response, "usage_metadata", None)
     tokens = {
         "input_tokens": getattr(u, "prompt_token_count", 0) or 0,

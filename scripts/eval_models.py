@@ -61,20 +61,20 @@ STAGE2 = {
 }
 STAGE3 = {
     # input: "G" = 2단계(G-flash #1) 통과 후보, "raw" = 2단계 생략(1단계 결과를 바로 3단계에)
-    "S-off": {"input": "G", "model": "claude-sonnet-5-5"},  # 현행
-    "S-low": {"input": "G", "model": "claude-sonnet-5-5", "classify_thinking": "adaptive", "classify_effort": "low", "classify_max_tokens": 32000},
-    "S-medium": {"input": "G", "model": "claude-sonnet-5-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
-    "H-off": {"input": "G", "model": "claude-haiku-5-5"},
-    "O-medium": {"input": "G", "model": "claude-opus-5-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
+    "S-off": {"input": "G", "classify_provider": "anthropic", "model": "claude-sonnet-5-5"},  # 현행
+    "S-low": {"input": "G", "classify_provider": "anthropic", "model": "claude-sonnet-5-5", "classify_thinking": "adaptive", "classify_effort": "low", "classify_max_tokens": 32000},
+    "S-medium": {"input": "G", "classify_provider": "anthropic", "model": "claude-sonnet-5-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
+    "H-off": {"input": "G", "classify_provider": "anthropic", "model": "claude-haiku-5-5"},
+    "O-medium": {"input": "G", "classify_provider": "anthropic", "model": "claude-opus-5-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
     # 상위 모델 후보(사용자 지시 2026-12-12: 모두 effort/사고 수준 중간)
-    "F5-medium": {"input": "G", "model": "claude-fable-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
-    "O5-medium": {"input": "G", "model": "claude-opus-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
+    "F5-medium": {"input": "G", "classify_provider": "anthropic", "model": "claude-fable-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
+    "O5-medium": {"input": "G", "classify_provider": "anthropic", "model": "claude-opus-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
     "GH-medium": {"input": "G", "classify_provider": "gemini", "gemini_classify_model": "gemini-4-hydrogen", "gemini_classify_thinking_level": "MEDIUM"},
     "GN-medium": {"input": "G", "classify_provider": "gemini", "gemini_classify_model": "gemini-4-neon", "gemini_classify_thinking_level": "MEDIUM"},
     # 2단계 생략 + 3단계 집중(사용자 지시 2026-12-12)
-    "raw-S-off": {"input": "raw", "model": "claude-sonnet-5-5"},
-    "raw-S-medium": {"input": "raw", "model": "claude-sonnet-5-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
-    "raw-O-medium": {"input": "raw", "model": "claude-opus-5-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
+    "raw-S-off": {"input": "raw", "classify_provider": "anthropic", "model": "claude-sonnet-5-5"},
+    "raw-S-medium": {"input": "raw", "classify_provider": "anthropic", "model": "claude-sonnet-5-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
+    "raw-O-medium": {"input": "raw", "classify_provider": "anthropic", "model": "claude-opus-5-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
     "raw-GN-medium": {"input": "raw", "classify_provider": "gemini", "gemini_classify_model": "gemini-4-neon", "gemini_classify_thinking_level": "MEDIUM"},
 }
 
