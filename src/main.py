@@ -6,9 +6,8 @@
     python -m src.main run        # generate + send (로컬 테스트용)
 
 generate 산출물:
-    newsletters/YYYY-MM-DD.md  — 저장소 커밋 대상(카카오 링크)
-    out/newsletter.txt         — 발송용 전문
-    out/summary.txt            — 카카오용 요약
+    newsletters/YYYY-MM-DD.md  — 저장소 커밋 대상(아카이브)
+    out/newsletter.txt         — 텔레그램 발송용 전문
 당일 newsletters 파일이 이미 존재하면(이미 발송됨) 아무것도 생성하지 않고,
 send는 out/ 산출물이 없으면 no-op으로 종료한다(백업 크론 중복 발송 방지).
 """
@@ -27,7 +26,7 @@ from .classify import classify
 from .collect import collect_all, filter_resolved_freshness, resolve_links
 from .dedupe import dedupe, gemini_content_dedupe
 from .deliver import deliver
-from .format_newsletter import format_newsletter, format_summary
+from .format_newsletter import format_newsletter
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("main")
@@ -45,13 +44,6 @@ def _load_config() -> dict:
 
 def _archive_path(now: datetime) -> Path:
     return ARCHIVE_DIR / f"{now.strftime('%Y-%m-%d')}.md"
-
-
-def _link_url(now: datetime) -> str:
-    repo = os.environ.get("GITHUB_REPOSITORY", "")
-    if repo:
-        return f"https://github.com/{repo}/blob/main/newsletters/{now.strftime('%Y-%m-%d')}.md"
-    return "https://github.com"
 
 
 def generate(force: bool = False) -> bool:
@@ -76,7 +68,7 @@ def generate(force: bool = False) -> bool:
     log.info("원문 링크 복원 및 본문 수집 중 (%d건)", len(candidates))
     resolve_links(candidates)
     candidates = gemini_content_dedupe(candidates, config)
-    sections, daily_summary = classify(candidates, config)
+    sections, _daily_summary = classify(candidates, config)  # daily_summary는 현재 발송본에 쓰지 않음
 
     selected = [a for arts in sections.values() for a in arts]
     log.info("최종 선정: %d건", len(selected))
@@ -95,12 +87,10 @@ def generate(force: bool = False) -> bool:
         log.info("발행일 재검증으로 %d건 제외 (%d -> %d)", total_before - total_after, total_before, total_after)
 
     full_text = format_newsletter(sections, config, now)
-    summary = format_summary(now, daily_summary, _link_url(now))
 
     OUT_DIR.mkdir(exist_ok=True)
     ARCHIVE_DIR.mkdir(exist_ok=True)
     (OUT_DIR / "newsletter.txt").write_text(full_text, encoding="utf-8")
-    (OUT_DIR / "summary.txt").write_text(summary, encoding="utf-8")
     archive.write_text(full_text, encoding="utf-8")
     log.info("생성 완료: %s (%d자)", archive.name, len(full_text))
     return True
@@ -108,36 +98,23 @@ def generate(force: bool = False) -> bool:
 
 def send() -> None:
     full_path = OUT_DIR / "newsletter.txt"
-    summary_path = OUT_DIR / "summary.txt"
     now = datetime.now(KST)
     resend_archive = os.environ.get("RESEND_ARCHIVE", "").lower() in ("1", "true", "yes")
     if full_path.exists():
         full_text = full_path.read_text(encoding="utf-8")
-        summary_text = summary_path.read_text(encoding="utf-8") if summary_path.exists() else ""
     elif resend_archive and _archive_path(now).exists():
         archive = _archive_path(now)
-        log.info(
-            "기존 아카이브(%s)로 단독 채널 재발송합니다 (DELIVERY_MODE=%s)",
-            archive.name,
-            os.environ.get("DELIVERY_MODE", "all"),
-        )
+        log.info("기존 아카이브(%s)로 텔레그램 재발송합니다", archive.name)
         full_text = archive.read_text(encoding="utf-8")
-        summary_text = ""
     else:
         log.info("발송할 산출물이 없습니다 — 스킵 (이미 발송되었거나 생성 실패)")
         return
 
-    link_url = _link_url(now)
-    title = f"{now.strftime('%Y-%m-%d')} 국방·법무 주요 뉴스 브리핑"
-
-    ok = deliver(
-        summary=summary_text,
-        full_text=full_text,
-        link_url=link_url,
-        title=title,
-    )
-    if not ok:
-        raise RuntimeError("모든 발송 채널이 실패했습니다")
+    if not (os.environ.get("TELEGRAM_BOT_TOKEN") and os.environ.get("TELEGRAM_CHAT_ID")):
+        log.warning("텔레그램 설정 없음 — 발송 건너뜀 (생성물은 out/·newsletters/에 남음)")
+        return
+    if not deliver(full_text):
+        raise RuntimeError("텔레그램 발송이 실패했습니다")
     log.info("발송 완료")
 
 

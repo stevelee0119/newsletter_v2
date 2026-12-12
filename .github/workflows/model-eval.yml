@@ -1,0 +1,57 @@
+name: model-eval
+
+# AI 모델 비교 실측(발송·커밋 없음). 결과는 아티팩트(model-eval-report)로만 남는다.
+# API 키를 쓰므로 수동 실행(workflow_dispatch, 기본 브랜치의 이 파일)으로만 돈다 — 브랜치 push로는 실행하지 않는다.
+on:
+  workflow_dispatch:
+    inputs:
+      repeats:
+        description: "조건별 반복 횟수"
+        required: false
+        default: "3"
+      eval_set:
+        description: "측정 조건 묶음 (confirm=확인 측정 3조건, full=전체 조건)"
+        required: false
+        default: "confirm"
+        type: choice
+        options:
+          - confirm
+          - full
+
+permissions:
+  contents: read
+
+concurrency:
+  group: model-eval
+  cancel-in-progress: false
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run model comparison (no delivery)
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          EVAL_REPEATS: ${{ inputs.repeats }}
+          EVAL_SET: ${{ inputs.eval_set }}
+        run: python -m scripts.eval_models
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: model-eval-report
+          path: out/eval/
+          if-no-files-found: warn

@@ -11,16 +11,11 @@ on:
         required: false
         default: true
         type: boolean
-      delivery_mode:
-        description: "발송 대상 채널 (기존 당일분 단독 재발송 시 force=false 와 함께 telegram/notion 선택)"
+      resend:
+        description: "당일분이 이미 있을 때 force=false 와 함께 켜면 기존 아카이브를 텔레그램으로 재발송"
         required: false
-        default: "all"
-        type: choice
-        options:
-          - all
-          - telegram
-          - notion
-          - fallback
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -64,14 +59,7 @@ jobs:
 
       - name: Send
         env:
-          KAKAO_REST_API_KEY: ${{ secrets.KAKAO_REST_API_KEY }}
-          KAKAO_REFRESH_TOKEN: ${{ secrets.KAKAO_REFRESH_TOKEN }}
-          KAKAO_CLIENT_SECRET: ${{ secrets.KAKAO_CLIENT_SECRET }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}
-          NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
-          GH_PAT: ${{ secrets.GH_PAT }}
-          DELIVERY_MODE: ${{ (github.event_name == 'workflow_dispatch' && inputs.delivery_mode) || 'all' }}
-          RESEND_ARCHIVE: ${{ github.event_name == 'workflow_dispatch' && (inputs.delivery_mode == 'telegram' || inputs.delivery_mode == 'notion') }}
+          RESEND_ARCHIVE: ${{ github.event_name == 'workflow_dispatch' && (inputs.resend == true || inputs.resend == 'true') }}
         run: python -m src.main send

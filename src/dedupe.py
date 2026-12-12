@@ -26,6 +26,7 @@ import json
 import logging
 import math
 import os
+import time
 import re
 
 from rapidfuzz import fuzz
@@ -180,7 +181,7 @@ def _content_excerpt(article: dict) -> str:
     return text[:CONTENT_EXCERPT_CHARS]
 
 
-def gemini_content_dedupe(articles: list[dict], config: dict) -> list[dict]:
+def gemini_content_dedupe(articles: list[dict], config: dict, stats: dict | None = None) -> list[dict]:
     """2단계 필터 — Gemini로 본문 전체를 분석해 (1) 같은 사건 기사 병합, (2) 과거 기사 제외.
 
     1단계(dedupe)는 제목 유사도 기반이라 표현이 크게 다른 동일 사건 기사를
@@ -188,7 +189,11 @@ def gemini_content_dedupe(articles: list[dict], config: dict) -> list[dict]:
     실패 시 RSS 요약으로 대체)를 근거로 Gemini에게 (1) 같은 사건인지, (2) 본문
     내용상 이미 지난 사건을 다루는 과거 기사인지 판단시켜 보완한다.
     GEMINI_API_KEY 미설정 시 건너뛴다(선택 기능).
+    stats를 넘기면 모델·토큰·지연·모델 판단(duplicate_groups, stale_ids)을 채운다(모델 비교 측정용).
     """
+    if config.get("gemini_content_filter", True) is False:
+        log.info("gemini_content_filter=false — 2단계 콘텐츠 필터 생략(3단계가 같은 판단을 수행)")
+        return articles
     api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
         log.info("Gemini API 키 없음 — 2단계 콘텐츠 필터 건너뜀")
@@ -228,17 +233,36 @@ def gemini_content_dedupe(articles: list[dict], config: dict) -> list[dict]:
         },
         "required": ["duplicate_groups", "stale_ids"],
     }
+    model = config.get("gemini_model", "gemini-3.5-flash")
+    started = time.monotonic()
     try:
         client = genai.Client(api_key=api_key)
         response = client.models.generate_content(
-            model=config.get("gemini_model", "gemini-3.5-flash"),
+            model=model,
             contents=prompt,
             config={"response_mime_type": "application/json", "response_json_schema": schema},
         )
         result = json.loads(response.text)
     except Exception as e:
         log.warning("Gemini 콘텐츠 필터 실패(건너뜀): %s", e)
+        if stats is not None:
+            stats.update(model=model, error=str(e)[:300])
         return articles
+
+    usage = getattr(response, "usage_metadata", None)
+    tokens = {
+        "input_tokens": getattr(usage, "prompt_token_count", 0) or 0,
+        "output_tokens": getattr(usage, "candidates_token_count", 0) or 0,
+        "thinking_tokens": getattr(usage, "thoughts_token_count", 0) or 0,
+    }
+    log.info(
+        "Gemini 2단계 필터 토큰 (모델 %s, in=%d out=%d thinking=%d)",
+        model, tokens["input_tokens"], tokens["output_tokens"], tokens["thinking_tokens"],
+    )
+    if stats is not None:
+        stats.update(model=model, latency_s=round(time.monotonic() - started, 1),
+                     duplicate_groups=result.get("duplicate_groups", []),
+                     stale_ids=result.get("stale_ids", []), **tokens)
 
     stale = {i for i in result.get("stale_ids", []) if isinstance(i, int) and 0 <= i < len(articles)}
     for i in stale:
