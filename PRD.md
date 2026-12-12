@@ -219,7 +219,7 @@ GitHub Actions (cron 05:30 KST 1회)
 
 ### 모델 비교 실측 — `scripts/eval_models.py`, `.github/workflows/model-eval.yml` (2026-12-12)
 - 목적: 2단계·3단계 모델과 사고 설정, 2단계 생략안을 같은 날 같은 후보로 비교한다. 발송·커밋을 하지 않고 결과는 `out/eval/`(아티팩트 `model-eval-report`)에만 남긴다.
-- 흐름: 수집 → 1차 중복 제거 → 본문 복원(공통 입력) → 2단계 조건(`gemini-3.8-flash`/`gemini-4-hydrogen`) → 3단계 조건(2단계 통과 후보: Sonnet 사고 끔·Sonnet adaptive low/medium·Haiku 5.5·Opus 5.5 medium, 2단계 생략 후보: Sonnet 사고 끔·Sonnet medium·Opus medium) → 심사 모델(기본 `claude-fable-5-2`, effort high)이 모델명 없이 채점(남은 중복·과거·무관·섹션 오류·중요 누락 건수, 요약·종합 점수, 2단계 그룹·과거 판정 정답 여부).
+- 흐름: 수집 → 1차 중복 제거 → 본문 복원(공통 입력) → 2단계 조건(`gemini-3.8-flash`/`gemini-4-hydrogen`) → 3단계 조건(2단계 통과 후보: Sonnet 사고 끔·Sonnet adaptive low/medium·Haiku 5.5·Opus 5.5·Fable 5·Opus 5 effort medium·Gemini 4 Hydrogen·Gemini 4 Neon 사고 수준 MEDIUM — Gemini는 같은 지시문·스키마로 `eval_models.gemini_classify`가 실행, 2단계 생략 후보: Sonnet 사고 끔·Sonnet medium·Opus 5.5 medium) → 심사 모델(기본 `claude-fable-5-2`, effort high)이 모델명 없이 채점(남은 중복·과거·무관·섹션 오류·중요 누락 건수, 요약·종합 점수, 2단계 그룹·과거 판정 정답 여부).
 - 실행: `workflow_dispatch`(기본 브랜치에 있을 때) 또는 `claude/**` 브랜치에서 측정 스크립트·워크플로를 바꾼 push. Secrets는 `ANTHROPIC_API_KEY`·`GEMINI_API_KEY`만 쓴다. 반복 횟수 `EVAL_REPEATS`(기본 2), 심사 모델 `EVAL_JUDGE_MODEL`·`EVAL_JUDGE_EFFORT`.
 - 한계: 심사도 LLM 판단이므로 절대 정답이 아니다. 하루치 후보로만 잰다.
 

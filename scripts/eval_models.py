@@ -28,7 +28,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from src.classify import SECTION_DESC, SECTION_KEYS, classify  # noqa: E402
+from src.classify import SECTION_DESC, SECTION_KEYS, SYSTEM_PROMPT, _schema, classify  # noqa: E402
 from src.collect import collect_all, resolve_links  # noqa: E402
 from src.dedupe import _content_excerpt, dedupe, gemini_content_dedupe  # noqa: E402
 from src.format_newsletter import format_newsletter  # noqa: E402
@@ -48,6 +48,9 @@ PRICES = {
     "claude-haiku-5-5": (0.1, 0.5),
     "claude-opus-5-5": (4.0, 20.0),
     "claude-fable-5-2": (8.0, 40.0),
+    "claude-fable-5": (10.0, 50.0),
+    "claude-opus-5": (5.0, 25.0),
+    "gemini-4-neon": (3.0, 15.0),
     "gemini-3.8-flash": (0.75, 3.75),  # 2026-12-31까지. 이후 1.5/7.5
     "gemini-4-hydrogen": (1.5, 7.5),
 }
@@ -63,6 +66,11 @@ STAGE3 = {
     "S-medium": {"input": "G", "model": "claude-sonnet-5-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
     "H-off": {"input": "G", "model": "claude-haiku-5-5"},
     "O-medium": {"input": "G", "model": "claude-opus-5-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
+    # 상위 모델 후보(사용자 지시 2026-12-12: 모두 effort/사고 수준 중간)
+    "F5-medium": {"input": "G", "model": "claude-fable-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
+    "O5-medium": {"input": "G", "model": "claude-opus-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
+    "GH-medium": {"input": "G", "provider": "gemini", "model": "gemini-4-hydrogen", "thinking_level": "MEDIUM"},
+    "GN-medium": {"input": "G", "provider": "gemini", "model": "gemini-4-neon", "thinking_level": "MEDIUM"},
     # 2단계 생략 + 3단계 집중(사용자 지시 2026-12-12)
     "raw-S-off": {"input": "raw", "model": "claude-sonnet-5-5"},
     "raw-S-medium": {"input": "raw", "model": "claude-sonnet-5-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
@@ -196,12 +204,51 @@ def run_stage2(name: str, cands: list[dict], config: dict, rep: int) -> dict:
     return {"cond": name, "rep": rep, "kept": len(kept), "stats": stats, "kept_articles": kept}
 
 
+def gemini_classify(cands: list[dict], config: dict, model: str, level: str, stats: dict):
+    """3단계를 Gemini로 실행(같은 지시문·스키마·입력, 결과 조립도 classify와 같게)."""
+    import time
+    from google import genai
+
+    limits = config.get("section_limits") or {}
+    system = SYSTEM_PROMPT.format(section_desc=SECTION_DESC, limits=json.dumps(limits, ensure_ascii=False))
+    user = "기사 목록:\n" + json.dumps(payload(cands), ensure_ascii=False)
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    started = time.monotonic()
+    resp = client.models.generate_content(
+        model=model, contents=user,
+        config={"system_instruction": system, "response_mime_type": "application/json",
+                "response_json_schema": _schema(), "thinking_config": {"thinking_level": level}},
+    )
+    result = json.loads(resp.text)
+    u = resp.usage_metadata
+    stats.update(model=model, thinking=f"level={level}", effort=level.lower(),
+                 input_tokens=getattr(u, "prompt_token_count", 0) or 0,
+                 output_tokens=(getattr(u, "candidates_token_count", 0) or 0) + (getattr(u, "thoughts_token_count", 0) or 0),
+                 thinking_tokens=getattr(u, "thoughts_token_count", 0) or 0,
+                 latency_s=round(time.monotonic() - started, 1))
+    sections: dict = {}
+    used: set = set()
+    for key in SECTION_KEYS:
+        picked = []
+        for i in result.get(key, []):
+            if isinstance(i, int) and 0 <= i < len(cands) and i not in used:
+                picked.append(cands[i])
+                used.add(i)
+        lim = limits.get(key)
+        sections[key] = picked[:lim] if lim else picked
+    return sections, str(result.get("daily_summary") or "").strip()
+
+
 def run_stage3(name: str, cands: list[dict], config: dict, rep: int) -> dict:
-    cfg = {**config, **{k: v for k, v in STAGE3[name].items() if k != "input"}}
+    spec = STAGE3[name]
+    cfg = {**config, **{k: v for k, v in spec.items() if k not in ("input", "provider", "thinking_level")}}
     stats: dict = {}
     idx = {id(a): i for i, a in enumerate(cands)}
     try:
-        sections, summary = classify(cands, cfg, stats)
+        if spec.get("provider") == "gemini":
+            sections, summary = gemini_classify(cands, config, spec["model"], spec["thinking_level"], stats)
+        else:
+            sections, summary = classify(cands, cfg, stats)
     except Exception as e:  # 한 조건 실패가 전체 측정을 멈추지 않게 기록만 한다
         log.warning("3단계 %s #%d 실패: %s", name, rep, e)
         return {"cond": name, "rep": rep, "error": str(e)[:500], "stats": stats}
@@ -250,7 +297,7 @@ def main() -> None:
         json.dumps(payload(cands), ensure_ascii=False, indent=1), encoding="utf-8")
     log.info("3단계 입력 후보 %d건 (G-flash #1 결과)", len(cands))
 
-    with ThreadPoolExecutor(max_workers=6) as ex:
+    with ThreadPoolExecutor(max_workers=8) as ex:
         inputs = {"G": cands, "raw": pre2}
         s3 = list(ex.map(lambda t: run_stage3(t[0], inputs[STAGE3[t[0]]["input"]], config, t[1]),
                          [(n, r) for n in STAGE3 for r in range(1, REPEATS + 1)]))
@@ -272,7 +319,7 @@ def main() -> None:
         r["judge"], r["judge_meta"] = v, meta
         return r
 
-    with ThreadPoolExecutor(max_workers=4) as ex:
+    with ThreadPoolExecutor(max_workers=6) as ex:
         s3 = list(ex.map(j3, s3))
         s2 = list(ex.map(j2, s2))
 
