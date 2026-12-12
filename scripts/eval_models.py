@@ -212,9 +212,12 @@ def judge_stage2(cands: list[dict], groups: list, stale: list, today: str) -> tu
 # ---------------- 실행 ----------------
 
 def run_stage2(name: str, cands: list[dict], config: dict, rep: int) -> dict:
-    cfg = {**config, **STAGE2[name]}
+    cfg = {**config, **STAGE2[name], "gemini_content_filter": True}  # 측정에서는 필터를 반드시 실행
     stats: dict = {}
     kept = gemini_content_dedupe(copy.deepcopy(cands), cfg, stats)
+    if "error" not in stats and not stats.get("input_tokens"):
+        # 필터가 건너뛰어지면(SDK·설정 문제) 원본 후보가 그대로 돌아오므로 실패로 기록한다
+        stats["error"] = "2단계 필터가 실행되지 않음(토큰 사용 0)"
     out = stats.get("output_tokens", 0) + stats.get("thinking_tokens", 0)
     stats["cost_usd"] = cost(stats.get("model", ""), stats.get("input_tokens", 0), out)
     return {"cond": name, "rep": rep, "kept": len(kept), "stats": stats, "kept_articles": kept}
@@ -287,6 +290,8 @@ def main() -> None:
 
     # 2단계: 조건 × 반복
     with ThreadPoolExecutor(max_workers=4) as ex:
+        for i, a in enumerate(pre2):  # 2단계 이전 위치를 기사에 새겨 둔다(링크가 겹쳐도 원래 후보로 되돌리기 위함)
+            a["_eval_idx"] = i
         s2 = list(ex.map(lambda t: run_stage2(t[0], pre2, config, t[1]),
                          [(n, r) for n in STAGE2 for r in range(1, REPEATS + 1)]))
     # 3단계 공통 입력: 현행 경로(flash 1회차) 결과
@@ -300,6 +305,10 @@ def main() -> None:
     (OUT / "candidates_stage3_input.json").write_text(
         json.dumps(payload(cands), ensure_ascii=False, indent=1), encoding="utf-8")
     log.info("3단계 입력 후보 %d건 (G-flash #1 결과)", len(cands))
+    if E2E:
+        (OUT / "candidates_stage3_input_hydrogen.json").write_text(
+            json.dumps(payload(hbase["kept_articles"]), ensure_ascii=False, indent=1), encoding="utf-8")
+        log.info("3단계 입력 후보 %d건 (G-hydrogen #1 결과)", len(hbase["kept_articles"]))
 
     with ThreadPoolExecutor(max_workers=8) as ex:
         inputs = {"G": cands, "raw": pre2, "H": hbase["kept_articles"] if hbase else []}
@@ -319,12 +328,8 @@ def main() -> None:
             return r
         kind = STAGE3[r["cond"]]["input"]
         if E2E:  # 2단계 이전 전체 후보 기준으로 채점(2단계가 뺀 기사도 심사가 본다)
-            link2i: dict = {}
-            for i, a in enumerate(pre2):
-                link2i.setdefault(a["link"], i)
             used = inputs[kind]
-            ids = {k: [link2i[used[i]["link"]] for i in v if used[i]["link"] in link2i]
-                   for k, v in r["sections_ids"].items()}
+            ids = {k: [used[i]["_eval_idx"] for i in v] for k, v in r["sections_ids"].items()}
             v, meta = judge_stage3(pre2, ids, r["summary"], limits, today)
         else:
             src = pre2 if kind == "raw" else cands
@@ -412,7 +417,8 @@ def main() -> None:
     (OUT / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
 
     lines = [f"# 모델 비교 실측 {today} (반복 {REPEATS}회, 심사 {JUDGE_MODEL}/{JUDGE_EFFORT})", "",
-             f"2단계 입력 {len(pre2)}건, 3단계 입력 G={len(cands)}건(G-flash #1 결과) / raw={len(pre2)}건(2단계 생략)"
+             f"2단계 입력 {len(pre2)}건, 3단계 입력 G={len(cands)}건(G-flash #1 결과)"
+             + (f" / raw={len(pre2)}건(2단계 생략)" if any(v["input"] == "raw" for v in STAGE3.values()) else "")
              + (f" / H={len(inputs['H'])}건(G-hydrogen #1 결과, 3단계 심사는 2단계 이전 전체 후보 기준)" if E2E else "") + ". "
              + f"심사 비용 ${judge_cost}. 무관·중복·과거·섹션오류·중요누락은 심사 모델이 센 평균 건수(낮을수록 좋음).", "",
              "## 3단계 분류·요약", "",
