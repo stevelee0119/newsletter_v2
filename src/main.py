@@ -110,6 +110,9 @@ def send() -> None:
         log.info("발송할 산출물이 없습니다 — 스킵 (이미 발송되었거나 생성 실패)")
         return
 
+    if not (os.environ.get("TELEGRAM_BOT_TOKEN") and os.environ.get("TELEGRAM_CHAT_ID")):
+        log.warning("텔레그램 설정 없음 — 발송 건너뜀 (생성물은 out/·newsletters/에 남음)")
+        return
     if not deliver(full_text):
         raise RuntimeError("텔레그램 발송이 실패했습니다")
     log.info("발송 완료")

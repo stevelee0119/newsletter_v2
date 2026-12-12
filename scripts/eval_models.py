@@ -38,7 +38,9 @@ log = logging.getLogger("eval")
 
 KST = timezone(timedelta(hours=9))
 OUT = ROOT / "out" / "eval"
-REPEATS = int(os.environ.get("EVAL_REPEATS", "2"))
+REPEATS = int(os.environ.get("EVAL_REPEATS", "3"))
+if not 1 <= REPEATS <= 5:  # 유료 호출 전에 반복 횟수를 제한한다(1회 실행 심사비만 수 달러)
+    raise SystemExit(f"EVAL_REPEATS={REPEATS} — 1~5만 허용")
 JUDGE_MODEL = os.environ.get("EVAL_JUDGE_MODEL", "claude-fable-5-2")
 JUDGE_EFFORT = os.environ.get("EVAL_JUDGE_EFFORT", "high")
 
@@ -281,6 +283,9 @@ def main() -> None:
                          [(n, r) for n in STAGE2 for r in range(1, REPEATS + 1)]))
     # 3단계 공통 입력: 현행 경로(flash 1회차) 결과
     base = next(r for r in s2 if r["cond"] == "G-flash" and r["rep"] == 1)
+    if "error" in base["stats"]:  # 2단계가 실패하면 원본 후보가 그대로 돌아와 3단계 입력이 오염된다
+        (OUT / "aborted.txt").write_text(f"G-flash #1: {base['stats']['error']}", encoding="utf-8")
+        raise SystemExit(f"2단계 G-flash #1 실패 — 측정 중단: {base['stats']['error']}")
     cands = base["kept_articles"]
     (OUT / "candidates_stage3_input.json").write_text(
         json.dumps(payload(cands), ensure_ascii=False, indent=1), encoding="utf-8")

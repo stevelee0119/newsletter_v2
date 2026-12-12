@@ -56,7 +56,7 @@
 - 대한민국 언론 한정: 한국판 RSS + 언론사 차단 목록(config) 이중 필터
 
 ### 3.2 원문 링크·본문 복원 (`resolve_links`) — 1차 중복 제거 직후 실행
-1차(로컬) 중복 제거를 통과한 후보 전체(수십~백여 건)를 대상으로, 이후 단계(Gemini 2단계·Claude 분류)가 사용할 정보를 준비한다:
+1차(로컬) 중복 제거를 통과한 후보 전체(수십~백여 건)를 대상으로, 이후 단계(Gemini 2단계 필터·3단계 Neon 분류)가 사용할 정보를 준비한다:
 - 구글 뉴스 리다이렉트 링크를 언론사 원문 링크로 복원(순수 Python 자체 디코더 `_decode_google_news_standalone` 1차 → `googlenewsdecoder` 2차 → HTTP redirect 추적 3차, `news.google.com` 요청은 공유 세마포어·최소 간격·`429` 공유 쿨다운 및 최대 4회 지수 백오프 적용)
 - 1차 병렬 복원 후에도 일시적 `429` 등으로 미복원 기사가 남으면 3초 쿨다운 후 저속(`workers=2`)으로 2차 재시도하며, 분류(`classify`) 완료 후 최종 선정된 기사에 미복원 링크가 남아 있으면(`generate()`) 신선도 재검증 직전에 한 번 더 복원을 재시도한다
 - 원문 페이지를 1회 요청(timeout 12초)해서:
@@ -66,7 +66,7 @@
 - 병렬 처리(ThreadPoolExecutor, 8 workers; `news.google.com` 동시 호출은 최대 4개로 제한하고 원문 언론사 페이지 추출은 8개 병렬 실행)
 
 ### 3.3 중복·과거 기사 필터링 — 3단계 설계
-토큰·시간 낭비를 막기 위해 **저비용 1차(로컬) → 중간 비용 2차(Gemini, 선택) → 최종 안전망 3차(Claude)** 로 분리:
+토큰·시간 낭비를 막기 위해 **저비용 1차(로컬) → 중간 비용 2차(Gemini flash) → 최종 안전망 3차(Gemini 4 Neon)** 로 분리:
 
 1. **1차 (로컬, `src/dedupe.py::dedupe`, 무료, 제목 기반)**
    - URL 정규화 중복 제거 → 제목 정규화([단독] 등 태그 제거, 기호 제거)
@@ -213,20 +213,21 @@ GitHub Actions (cron 05:30 KST 1회)
 - 목적: 2단계·3단계 모델과 사고 설정, 2단계 생략안을 같은 날 같은 후보로 비교한다. 발송·커밋을 하지 않고 결과는 `out/eval/`(아티팩트 `model-eval-report`)에만 남긴다.
 - 측정 보호(2026-12-12 추가): `classify_fallback: false`로 돌려 Gemini 조건이 Claude로 대체되지 않게 한다. 수집 전에 Gemini 3단계 경로를 3건짜리 입력으로 한 번 실제 호출해(사전 점검) 실패하면 중단하고, 3단계 조건 중 하나라도 오류면 심사 전에 중단(`aborted.txt`)해 심사 비용을 쓰지 않는다.
 - 흐름: 수집 → 1차 중복 제거 → 본문 복원(공통 입력) → 2단계 조건(`gemini-3.8-flash`/`gemini-4-hydrogen`) → 3단계 조건(2단계 통과 후보: Sonnet 사고 끔·Sonnet adaptive low/medium·Haiku 5.5·Opus 5.5·Fable 5·Opus 5 effort medium·Gemini 4 Hydrogen·Gemini 4 Neon 사고 수준 MEDIUM — Gemini는 같은 지시문·스키마로 `eval_models.gemini_classify`가 실행, 2단계 생략 후보: Sonnet 사고 끔·Sonnet medium·Opus 5.5 medium) → 심사 모델(기본 `claude-fable-5-2`, effort high)이 모델명 없이 채점(남은 중복·과거·무관·섹션 오류·중요 누락 건수, 요약·종합 점수, 2단계 그룹·과거 판정 정답 여부).
-- 실행: `workflow_dispatch`(기본 브랜치에 있을 때) 또는 `claude/**` 브랜치에서 측정 스크립트·워크플로를 바꾼 push. Secrets는 `ANTHROPIC_API_KEY`·`GEMINI_API_KEY`만 쓴다. 반복 횟수 `EVAL_REPEATS`(기본 2), 심사 모델 `EVAL_JUDGE_MODEL`·`EVAL_JUDGE_EFFORT`.
-- `EVAL_SET=confirm`(현재 워크플로 기본): Neon 확정 전 확인 측정 — 2단계 통과+Neon, 2단계 생략+Neon, 2단계 생략+Opus 5.5 medium, 반복 3회. 3단계는 운영 코드(`classify`)를 그대로 호출한다.
+- 실행: `workflow_dispatch`만(API 키를 쓰므로 브랜치 push로는 실행하지 않음). 입력 `repeats`(기본 3, 스크립트가 1~5만 허용)·`eval_set`(`confirm` 기본/`full`). Secrets는 `ANTHROPIC_API_KEY`·`GEMINI_API_KEY`만 쓴다. 심사 모델 `EVAL_JUDGE_MODEL`·`EVAL_JUDGE_EFFORT`. 2단계 G-flash #1이 실패하면(원본 후보가 그대로 돌아와 3단계 입력이 오염되므로) 중단한다.
+- `EVAL_SET=confirm`(워크플로 기본): Neon 확정 전 확인 측정 — 2단계 통과+Neon, 2단계 생략+Neon, 2단계 생략+Opus 5.5 medium, 반복 3회. 3단계는 운영 코드(`classify`)를 그대로 호출한다.
+- 측정의 한계: 2단계 과거 기사 판정은 필터가 표시한 기사의 정답 여부만 채점해, 필터가 놓친 과거 기사(재현율)는 지표에 없다. 3단계 채점은 심사 모델 판단이며 사람이 확인한 정답이 아니다.
 - 1차 실측(2026-12-12, run 48960700960): 3단계 오류 합계(심사 기준) Sonnet 사고 끔 11 · Gemini 4 Neon medium 2.5 · Opus 5.5 medium 3 · Gemini 4 Hydrogen medium 3.5 · Haiku 5.5 25. 2단계 생략은 품질 차이 없음(Sonnet 10.5 vs 11, Opus 4 vs 3). flash 2단계는 정상 기사 1건을 2회 모두 과거 기사로 오판.
 - 한계: 심사도 LLM 판단이므로 절대 정답이 아니다. 하루치 후보로만 잰다.
 
-`src/dedupe.py`의 `CONTENT_EXCERPT_CHARS`(기본 500) — Gemini·Claude에 넘기는 본문 발췌 길이. 코드 상수이며 config.yaml에는 없음(비용에 직접 영향, §6 참조).
+`src/dedupe.py`의 `CONTENT_EXCERPT_CHARS`(기본 500) — 2단계·3단계 모델에 넘기는 본문 발췌 길이. 코드 상수이며 config.yaml에는 없음(비용에 직접 영향, §6 참조).
 
 ---
 
 ## 5. 비기능 요구사항
 
-- **비용**: 인프라 0원(공개 저장소 기준 Actions 무제한). Claude sonnet-5 기준 실행당 대략 $0.1~0.2(본문 발췌 500자 포함), 월 예상 ~$5~10. Gemini는 무료 티어로 하루 1회 실행량 충분(단, Google Cloud 계정 설정에 따라 할당량이 0으로 나오는 경우가 있음 — SETUP.md 참조)
-- **토큰/시간 상한**: 후보 185건 상한(1차) → Gemini(선택)로 추가 축소 → Claude 호출 1회. 본문 발췌는 `CONTENT_EXCERPT_CHARS`로 상한 고정
-- **안정성**: RSS 개별 키워드 실패는 건너뛰고 계속, 링크 복원·본문 추출·발행시각 추출 실패는 각각 그레이스풀 폴백, Gemini 실패는 파이프라인 전체에 영향 없이 스킵(백업 크론은 2026-10-09 단순화로 제거 — §3.8)
+- **비용**: 인프라 0원(공개 저장소 기준 Actions 무제한). Gemini 실행당 약 $0.30(2단계 flash ~$0.04 + 3단계 Neon ~$0.27, 2026-12-12 실측), 월 약 $9. 유료 결제(자동 충전) 전제. Claude는 운영 발송에 쓰지 않음(측정·Claude 경로 전용)
+- **토큰/시간 상한**: 후보 185건 상한(1차) → Gemini flash로 추가 축소 → Neon 호출 1회(일시 오류 시 최대 3회). 본문 발췌는 `CONTENT_EXCERPT_CHARS`로 상한 고정
+- **안정성**: RSS 개별 키워드 실패는 건너뛰고 계속, 링크 복원·본문 추출·발행시각 추출 실패는 각각 그레이스풀 폴백, 2단계 Gemini flash 실패는 원본 후보로 계속 진행. 3단계 Neon은 재시도 후에도 실패하면 대체 없이 워크플로 실패(GitHub 알림)로 드러낸다. 이때 당일분은 발송되지 않으며, 다음 예약 실행이 자동으로 다시 보내지는 않으므로 수동 재실행(`force=true`)으로 복구한다(백업 크론은 2026-10-09 단순화로 제거 — §3.8)
 - **보안**: 모든 키는 GitHub Secrets, 저장소에 평문 저장 금지
 
 ---

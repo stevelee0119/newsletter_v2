@@ -154,14 +154,12 @@ def classify(
 
 
 def _gemini_retryable(e: Exception) -> bool:
-    """재시도할 오류: 429·5xx, 네트워크 오류, 빈 응답·JSON 이상·필드 누락(같은 요청 재시도로 풀릴 수 있음)."""
+    """재시도 여부. HTTP 상태가 있는 오류는 429·5xx만 재시도하고(인증·요청 형식 4xx는 즉시 실패),
+    상태가 없는 오류(네트워크·전송 오류, 차단·빈 응답, JSON·형식 이상)는 모두 재시도한다."""
     code = getattr(e, "code", None)
     if isinstance(code, int):
         return code == 429 or code >= 500
-    name = type(e).__name__
-    return isinstance(e, (json.JSONDecodeError, _GeminiResponseError)) or any(
-        k in name for k in ("Timeout", "Connect", "Network", "RemoteProtocol", "ReadError")
-    )
+    return True
 
 
 class _GeminiResponseError(RuntimeError):
@@ -179,13 +177,24 @@ def _gemini_call(client, model: str, level: str, candidates: list[dict], limits:
             "thinking_config": {"thinking_level": level},
         },
     )
-    text = response.text
+    try:
+        text = response.text  # 안전성 차단 등으로 읽을 텍스트가 없으면 SDK가 예외를 낼 수 있다
+    except Exception as e:
+        raise _GeminiResponseError(f"Gemini 분류 응답 텍스트를 읽을 수 없음: {e}") from e
     if not text:
         raise _GeminiResponseError("Gemini 분류 응답이 비어 있습니다")
-    result = json.loads(text)
+    try:
+        result = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise _GeminiResponseError(f"Gemini 분류 응답 JSON 오류: {e}") from e
+    if not isinstance(result, dict):
+        raise _GeminiResponseError(f"Gemini 분류 응답 루트가 객체가 아님: {type(result).__name__}")
     missing = [k for k in (*SECTION_KEYS, "daily_summary") if k not in result]
     if missing:
         raise _GeminiResponseError(f"Gemini 분류 응답에 필드 누락: {missing}")
+    bad = [k for k in SECTION_KEYS if not isinstance(result[k], list)]
+    if bad or not isinstance(result["daily_summary"], str):
+        raise _GeminiResponseError(f"Gemini 분류 응답 필드 형식 오류: {bad or ['daily_summary']}")
     return response, result
 
 

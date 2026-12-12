@@ -55,7 +55,7 @@ newsletter_v2/
 ├── newsletters/                    # 발송된 뉴스레터 아카이브 (자동 커밋됨)
 └── .github/workflows/
     ├── newsletter.yml              # 스케줄러 (05:30 KST 1회 실행)
-    └── model-eval.yml              # 모델 비교 실측 (수동 또는 측정 스크립트 변경 push 시, 아티팩트만 남김)
+    └── model-eval.yml              # 모델 비교 실측 (수동 실행만, 아티팩트만 남김)
 ```
 
 ## 빠른 시작
