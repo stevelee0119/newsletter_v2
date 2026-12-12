@@ -17,12 +17,12 @@
 
 - 매일 **05:30 KST에 실행을 시작**해 생성 완료 즉시 텔레그램으로 뉴스레터 전문 발송(대기 로직 없음), 저장소 `newsletters/`에 아카이브 커밋. 2026-11-26 기준 05:30 KST 단일 트리거 + 즉시 발송 구조
 - 로컬 PC 전원 여부와 무관하게 동작 (**GitHub Actions** 클라우드 스케줄러 사용, 비용 0원)
-- 지정 키워드 52개를 구글 뉴스에서 검색 → **발송 시점 기준 24시간 이내 작성 기사만** 국내 언론 한정 수집 → **3단계 중복·과거 기사 필터링**(로컬 → Gemini flash → Gemini 4 Neon) → 5개 섹션으로 분류 → 과거 작성 사례와 동일한 포맷으로 조판 → 발송
+- 지정 키워드 52개를 구글 뉴스에서 검색 → **발송 시점 기준 24시간 이내 작성 기사만** 국내 언론 한정 수집 → **3단계 중복·과거 기사 필터링**(로컬 → Gemini 4 Hydrogen → Gemini 4 Neon) → 5개 섹션으로 분류 → 과거 작성 사례와 동일한 포맷으로 조판 → 발송
 
 ### 성공 기준
 1. 평일/주말 매일 05:30 KST 트리거 → 생성 완료 즉시 발송 (GitHub Actions `schedule` 이벤트 자체가 지연되면 수신도 그만큼 늦어짐 — §3.8 참조)
 2. 동일 사건 중복 기사 ≤ 5%, 24시간 초과 과거 기사 ≤ 5%
-3. 1회 실행 비용: Gemini API 약 $0.30(2단계 flash ~$0.04 + 3단계 Neon ~$0.27, 2026-12-12 실측), 인프라 비용 0원
+3. 1회 실행 비용: Gemini API 약 $0.50(2단계 hydrogen ~$0.22 + 3단계 Neon ~$0.29, 2026-12-12 실측), 인프라 비용 0원
 4. 1회 실행 시간(수집~발송): 수 분 — 원문 본문 수집과 Neon 분류(약 80초)가 대부분
 
 ---
@@ -34,7 +34,7 @@
 | 실행 환경 | GitHub Actions (무료, 전원 불필요) |
 | 발송 채널 | 텔레그램 봇 (유일 채널, 2026-12-12 단일화) |
 | 분류·최종 중복판단 | Gemini API `gemini-4-neon`, 사고 수준 `MEDIUM`(2026-12-12 실측 후 Claude Sonnet에서 전환). 실패 시 같은 모델로 재시도만 하고 다른 모델로 대체하지 않음 |
-| 콘텐츠 기반 중복·과거 기사 판단 | Gemini API (`gemini-3.8-flash`, `GEMINI_API_KEY` 미설정 시 이 단계만 건너뜀) |
+| 콘텐츠 기반 중복·과거 기사 판단 | Gemini API (`gemini-4-hydrogen`, 2026-12-12 flash에서 전환. `GEMINI_API_KEY` 미설정 시 이 단계만 건너뜀) |
 | 뉴스 소스 | 구글 뉴스 RSS (한국판, API 키 불필요) |
 | 기사 시효 | 발송 시각 기준 **24시간 이내 작성** 기사만 포함, 원문 페이지 실제 발행 시각으로 2차 재검증 |
 | 아카이브 | 저장소 `newsletters/YYYY-MM-DD.md` 커밋 |
@@ -66,7 +66,7 @@
 - 병렬 처리(ThreadPoolExecutor, 8 workers; `news.google.com` 동시 호출은 최대 4개로 제한하고 원문 언론사 페이지 추출은 8개 병렬 실행)
 
 ### 3.3 중복·과거 기사 필터링 — 3단계 설계
-토큰·시간 낭비를 막기 위해 **저비용 1차(로컬) → 중간 비용 2차(Gemini flash) → 최종 안전망 3차(Gemini 4 Neon)** 로 분리:
+토큰·시간 낭비를 막기 위해 **저비용 1차(로컬) → 중간 비용 2차(Gemini 4 Hydrogen) → 최종 안전망 3차(Gemini 4 Neon)** 로 분리:
 
 1. **1차 (로컬, `src/dedupe.py::dedupe`, 무료, 제목 기반)**
    - URL 정규화 중복 제거 → 제목 정규화([단독] 등 태그 제거, 기호 제거)
@@ -198,7 +198,7 @@ GitHub Actions (cron 05:30 KST 1회)
 | `classify_thinking` | 분류 사고 설정 `off`/`adaptive` (선택) | `off` |
 | `classify_effort` | 분류 `output_config.effort` (선택) | 모델 기본값 |
 | `classify_max_tokens` | 분류 출력 한도(사고 토큰 포함) | 8000 |
-| `gemini_model` | 2단계 콘텐츠 필터에 사용할 Gemini 모델 | `gemini-3.5-flash` |
+| `gemini_model` | 2단계 콘텐츠 필터에 사용할 Gemini 모델 (config 현재값 `gemini-4-hydrogen`, 키 미지정 시 코드 기본값) | `gemini-4-hydrogen` |
 | `lookback_hours` | 수집 시효(시간) | 24 |
 | `candidate_limits` | 1차 중복 제거 후 카테고리별 후보 상한 | 특검25/국방60/법조60/판결25/일정15 |
 | `dedupe_threshold` | 제목 편집거리 유사도 임계값(rapidfuzz, 0~100) | 82 |
@@ -214,6 +214,7 @@ GitHub Actions (cron 05:30 KST 1회)
 - 측정 보호(2026-12-12 추가): `classify_fallback: false`로 돌려 Gemini 조건이 Claude로 대체되지 않게 한다. 수집 전에 Gemini 3단계 경로를 3건짜리 입력으로 한 번 실제 호출해(사전 점검) 실패하면 중단하고, 3단계 조건 중 하나라도 오류면 심사 전에 중단(`aborted.txt`)해 심사 비용을 쓰지 않는다.
 - 흐름: 수집 → 1차 중복 제거 → 본문 복원(공통 입력) → 2단계 조건(`gemini-3.8-flash`/`gemini-4-hydrogen`) → 3단계 조건(2단계 통과 후보: Sonnet 사고 끔·Sonnet adaptive low/medium·Haiku 5.5·Opus 5.5·Fable 5·Opus 5 effort medium·Gemini 4 Hydrogen·Gemini 4 Neon 사고 수준 MEDIUM — Gemini는 같은 지시문·스키마로 `eval_models.gemini_classify`가 실행, 2단계 생략 후보: Sonnet 사고 끔·Sonnet medium·Opus 5.5 medium) → 심사 모델(기본 `claude-fable-5-2`, effort high)이 모델명 없이 채점(남은 중복·과거·무관·섹션 오류·중요 누락 건수, 요약·종합 점수, 2단계 그룹·과거 판정 정답 여부).
 - 실행: `workflow_dispatch`만(API 키를 쓰므로 브랜치 push로는 실행하지 않음). 입력 `repeats`(기본 3, 스크립트가 1~5만 허용)·`eval_set`(`confirm` 기본/`stage2`/`full`). Secrets는 `ANTHROPIC_API_KEY`·`GEMINI_API_KEY`만 쓴다. 심사 모델 `EVAL_JUDGE_MODEL`·`EVAL_JUDGE_EFFORT`. 2단계 G-flash #1이 실패하면(원본 후보가 그대로 돌아와 3단계 입력이 오염되므로) 중단한다.
+- 2단계 실측(2026-12-12, run 48985398794, 후보 137건, 각 3회): 과거 기사 제외 중 심사가 최근 기사로 본 오판 flash 9/19(회당 3건)·hydrogen 2/11(회당 0.7건). 각 1회차 결과를 Neon에 넣은 최종본은 회당 오류 합 flash 4.33·hydrogen 3.33, 종합 6.0·6.33(차이는 변동 범위 수준). 2단계 정확도 차이와 월 약 +$5 비용을 근거로 hydrogen으로 전환했다.
 - `EVAL_SET=stage2`: 2단계 flash 대 hydrogen 비교. 각 2단계 1회차 결과를 운영 3단계(Neon)에 넣고, 3단계 심사는 2단계 이전 전체 후보 기준으로 해 2단계가 잘못 뺀 중요 기사(중요 누락)·놓친 과거 기사(과거 잔존)가 점수에 반영된다. 2단계 각 조건은 반복 횟수만큼 따로 채점한다. 측정에서는 `gemini_content_filter`를 강제로 켜고, 2단계 토큰 사용이 0이면(필터 미실행) 실패로 기록해 중단한다. 기사는 2단계 이전 위치(`_eval_idx`)로 되돌려 채점하고, hydrogen 3단계 입력은 `candidates_stage3_input_hydrogen.json`으로 남긴다. 실행: Actions → model-eval → Run workflow(`eval_set=stage2`).
 - `EVAL_SET=confirm`(워크플로 기본): Neon 확정 전 확인 측정 — 2단계 통과+Neon, 2단계 생략+Neon, 2단계 생략+Opus 5.5 medium, 반복 3회. 3단계는 운영 코드(`classify`)를 그대로 호출한다.
 - 측정의 한계: 2단계 과거 기사 판정은 필터가 표시한 기사의 정답 여부만 채점해, 필터가 놓친 과거 기사(재현율)는 지표에 없다. 3단계 채점은 심사 모델 판단이며 사람이 확인한 정답이 아니다.
@@ -226,9 +227,9 @@ GitHub Actions (cron 05:30 KST 1회)
 
 ## 5. 비기능 요구사항
 
-- **비용**: 인프라 0원(공개 저장소 기준 Actions 무제한). Gemini 실행당 약 $0.30(2단계 flash ~$0.04 + 3단계 Neon ~$0.27, 2026-12-12 실측), 월 약 $9. 유료 결제(자동 충전) 전제. Claude는 운영 발송에 쓰지 않음(측정·Claude 경로 전용)
-- **토큰/시간 상한**: 후보 185건 상한(1차) → Gemini flash로 추가 축소 → Neon 호출 1회(일시 오류 시 최대 3회). 본문 발췌는 `CONTENT_EXCERPT_CHARS`로 상한 고정
-- **안정성**: RSS 개별 키워드 실패는 건너뛰고 계속, 링크 복원·본문 추출·발행시각 추출 실패는 각각 그레이스풀 폴백, 2단계 Gemini flash 실패는 원본 후보로 계속 진행. 3단계 Neon은 재시도 후에도 실패하면 대체 없이 워크플로 실패(GitHub 알림)로 드러낸다. 이때 당일분은 발송되지 않으며, 다음 예약 실행이 자동으로 다시 보내지는 않으므로 수동 재실행(`force=true`)으로 복구한다(백업 크론은 2026-10-09 단순화로 제거 — §3.8)
+- **비용**: 인프라 0원(공개 저장소 기준 Actions 무제한). Gemini 실행당 약 $0.50(2단계 hydrogen ~$0.22 + 3단계 Neon ~$0.29, 2026-12-12 실측), 월 약 $15. 유료 결제(자동 충전) 전제. Claude는 운영 발송에 쓰지 않음(측정·Claude 경로 전용)
+- **토큰/시간 상한**: 후보 185건 상한(1차) → Gemini 4 Hydrogen으로 추가 축소 → Neon 호출 1회(일시 오류 시 최대 3회). 본문 발췌는 `CONTENT_EXCERPT_CHARS`로 상한 고정
+- **안정성**: RSS 개별 키워드 실패는 건너뛰고 계속, 링크 복원·본문 추출·발행시각 추출 실패는 각각 그레이스풀 폴백, 2단계 Gemini 필터 실패는 원본 후보로 계속 진행. 3단계 Neon은 재시도 후에도 실패하면 대체 없이 워크플로 실패(GitHub 알림)로 드러낸다. 이때 당일분은 발송되지 않으며, 다음 예약 실행이 자동으로 다시 보내지는 않으므로 수동 재실행(`force=true`)으로 복구한다(백업 크론은 2026-10-09 단순화로 제거 — §3.8)
 - **보안**: 모든 키는 GitHub Secrets, 저장소에 평문 저장 금지
 
 ---

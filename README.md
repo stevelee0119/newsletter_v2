@@ -87,7 +87,7 @@ python -m src.main run
 | `classify_provider` / `gemini_classify_model` / `gemini_classify_thinking_level` | 3단계 분류 공급자. 현재 `gemini` + `gemini-4-neon` + `MEDIUM`(2026-12-12 실측 후 전환). `anthropic`이면 `model`(Claude) 사용 |
 | `classify_fallback` / `gemini_classify_attempts` | 현재 `false` / `3` — Neon이 429·5xx·응답 이상이면 같은 모델로 최대 3회(15초·30초 간격) 시도하고, 그래도 실패하면 Claude로 대체하지 않고 워크플로를 실패시켜 GitHub 알림으로 드러냄. `true`면 실패 시 `model`(Claude)로 대체 |
 | `gemini_content_filter` | (선택) `false`이면 2단계 Gemini 콘텐츠 필터를 생략(3단계가 같은 판단 수행). 기본 `true` |
-| `gemini_model` | 2단계 콘텐츠 필터에 사용할 Gemini 모델 (기본 `gemini-3.5-flash`, `GEMINI_API_KEY` 미설정 시 건너뜀). 실행 로그에 토큰 사용량(in/out/thinking)을 남김 |
+| `gemini_model` | 2단계 콘텐츠 필터에 사용할 Gemini 모델 (현재 `gemini-4-hydrogen` — 2026-12-12 flash에서 전환, 최근 기사를 과거로 잘못 빼는 오판 감소. `GEMINI_API_KEY` 미설정 시 건너뜀). 실행 로그에 토큰 사용량(in/out/thinking)을 남김 |
 | `lookback_hours` | 수집 시효 — 발송 시각 기준 몇 시간 이내 기사만 포함 (기본 24) |
 | `keywords` | 카테고리별 검색 키워드 목록 |
 | `candidate_limits` | 1차 중복 제거 후 다음 단계에 넘길 카테고리별 후보 상한 |
@@ -110,7 +110,7 @@ python -m src.main run
 ## 비용
 
 - **인프라**: GitHub Actions — 공개 저장소는 무료 무제한, 비공개 저장소는 월 2,000분 무료
-- **Gemini API**(필수): 2단계 flash 약 $0.04 + 3단계 Neon 약 $0.27 = 실행당 약 $0.30, 월 약 $9(2026-12-12 실측, 후보 기사 수에 따라 변동). 유료 결제(자동 충전)를 전제로 함
+- **Gemini API**(필수): 2단계 hydrogen 약 $0.22 + 3단계 Neon 약 $0.29 = 실행당 약 $0.50, 월 약 $15(2026-12-12 실측, 후보 기사 수에 따라 변동). 유료 결제(자동 충전)를 전제로 함
 - **Claude API**: 운영 발송에는 쓰지 않음. 모델 비교 측정(`model-eval`)과 `classify_provider: anthropic` 경로에서만 사용
 
 ## 문서
