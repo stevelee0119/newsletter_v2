@@ -226,6 +226,24 @@ def run_stage3(name: str, cands: list[dict], config: dict, rep: int) -> dict:
             "selected": sorted({a["link"] for v in sections.values() for a in v}), "_sections": sections}
 
 
+def preflight_gemini(config: dict) -> None:
+    """수집·심사 비용을 쓰기 전에 Gemini 3단계 경로를 작은 입력으로 한 번 실제 호출해 본다."""
+    gem = [n for n, sp in STAGE3.items() if str(sp.get("classify_provider", "")).lower() == "gemini"]
+    if not gem:
+        return
+    spec = STAGE3[gem[0]]
+    cfg = {**config, **{k: v for k, v in spec.items() if k != "input"}, "classify_fallback": False}
+    dummy = [{"title": f"사전 점검 기사 {i}", "link": f"https://example.invalid/{i}", "source": "점검", "keyword": "점검",
+              "summary": "모델 호출 사전 점검용 문장.", "content": "모델 호출 사전 점검용 문장.", "published": ""} for i in range(3)]
+    stats: dict = {}
+    try:
+        classify(dummy, cfg, stats)
+    except Exception as e:
+        raise SystemExit(f"Gemini 사전 점검 실패({spec.get('gemini_classify_model')}) — 측정 중단: {e}")
+    log.info("Gemini 사전 점검 통과: %s, 입력 %s/출력 %s 토큰",
+             stats.get("model"), stats.get("input_tokens"), stats.get("output_tokens"))
+
+
 def jaccard(a: list, b: list) -> float:
     sa, sb = set(a), set(b)
     return round(len(sa & sb) / len(sa | sb), 3) if sa | sb else 1.0
@@ -242,6 +260,9 @@ def main() -> None:
             raise SystemExit(f"{key} 미설정 — 측정 불가")
     OUT.mkdir(parents=True, exist_ok=True)
     config = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    # 측정에서는 대체 경로를 끈다: Gemini 조건이 Claude로 대체되면 그 조건은 측정되지 않은 것이다.
+    config["classify_fallback"] = False
+    preflight_gemini(config)
     now = datetime.now(KST)
     today = now.strftime("%Y-%m-%d")
     limits = config.get("section_limits") or {}
@@ -269,6 +290,13 @@ def main() -> None:
         inputs = {"G": cands, "raw": pre2}
         s3 = list(ex.map(lambda t: run_stage3(t[0], inputs[STAGE3[t[0]]["input"]], config, t[1]),
                          [(n, r) for n in STAGE3 for r in range(1, REPEATS + 1)]))
+
+    # 심사 전 차단: 오류·대체가 난 조건이 있으면 심사 비용을 쓰지 않고 멈춘다.
+    bad = [f"{r['cond']}#{r['rep']}: {r.get('error') or r['stats'].get('fallback_reason')}"
+           for r in s3 if "error" in r or r["stats"].get("fallback_from")]
+    if bad:
+        (OUT / "aborted.txt").write_text("\n".join(bad), encoding="utf-8")
+        raise SystemExit("3단계 조건 실패 — 심사 생략하고 중단:\n" + "\n".join(bad))
 
     # 심사(모델명 비공개)
     def j3(r):

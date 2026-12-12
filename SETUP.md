@@ -109,7 +109,7 @@
 
 > 수동 실행(`Run workflow`)은 대기 없이 생성 완료 즉시 발송됩니다.
 
-**AI 모델 비교 실측(발송 없음)**: `model-eval` 워크플로는 새 Secret 없이 `ANTHROPIC_API_KEY`·`GEMINI_API_KEY`만 써서 여러 모델 조건을 같은 후보로 비교하고, 결과를 실행 페이지의 아티팩트 `model-eval-report`(`report.md`·`report.json`·조건별 조판본)로 남깁니다. 발송·커밋은 하지 않습니다. 1회 실행에 API 비용이 수 달러 듭니다(심사 모델 호출 포함).
+**AI 모델 비교 실측(발송 없음)**: `model-eval` 워크플로는 새 Secret 없이 `ANTHROPIC_API_KEY`·`GEMINI_API_KEY`만 써서 여러 모델 조건을 같은 후보로 비교하고, 결과를 실행 페이지의 아티팩트 `model-eval-report`(`report.md`·`report.json`·조건별 조판본)로 남깁니다. 발송·커밋은 하지 않습니다. 1회 실행에 API 비용이 수 달러 듭니다(심사 모델 호출 포함). Gemini 분류가 실제로 호출되지 않으면(키·SDK·API 오류) 사전 점검이나 심사 직전 단계에서 실행이 실패로 끝나고 `aborted.txt`에 원인이 남습니다 — 이 경우 결과를 쓰지 말고 원인을 고친 뒤 다시 실행합니다.
 
 ---
 

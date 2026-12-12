@@ -204,6 +204,7 @@ GitHub Actions (cron 05:30 KST 1회)
 |---|---|---|
 | `model` | 분류에 사용할 Claude 모델 | `claude-sonnet-5` |
 | `classify_provider` | 3단계 분류 공급자 `anthropic`/`gemini`. `gemini`이면 실패(키 없음·API 오류·응답 필드 누락) 시 `model`(Claude)로 자동 대체 | `anthropic` |
+| `classify_fallback` | `false`면 Gemini 분류 실패 시 Claude로 대체하지 않고 예외를 낸다. 측정 스크립트는 항상 `false`로 돌린다(대체된 결과는 측정 실패) | `true` |
 | `gemini_classify_model` | `classify_provider: gemini`일 때 분류 모델 | `gemini-4-neon` |
 | `gemini_classify_thinking_level` | Gemini 분류 사고 수준(`thinking_config.thinking_level`) | `MEDIUM` |
 | `gemini_content_filter` | `false`이면 2단계 Gemini 콘텐츠 필터 생략 | `true` |
@@ -223,6 +224,7 @@ GitHub Actions (cron 05:30 KST 1회)
 
 ### 모델 비교 실측 — `scripts/eval_models.py`, `.github/workflows/model-eval.yml` (2026-12-12)
 - 목적: 2단계·3단계 모델과 사고 설정, 2단계 생략안을 같은 날 같은 후보로 비교한다. 발송·커밋을 하지 않고 결과는 `out/eval/`(아티팩트 `model-eval-report`)에만 남긴다.
+- 측정 보호(2026-12-12 추가): `classify_fallback: false`로 돌려 Gemini 조건이 Claude로 대체되지 않게 한다. 수집 전에 Gemini 3단계 경로를 3건짜리 입력으로 한 번 실제 호출해(사전 점검) 실패하면 중단하고, 3단계 조건 중 하나라도 오류면 심사 전에 중단(`aborted.txt`)해 심사 비용을 쓰지 않는다.
 - 흐름: 수집 → 1차 중복 제거 → 본문 복원(공통 입력) → 2단계 조건(`gemini-3.8-flash`/`gemini-4-hydrogen`) → 3단계 조건(2단계 통과 후보: Sonnet 사고 끔·Sonnet adaptive low/medium·Haiku 5.5·Opus 5.5·Fable 5·Opus 5 effort medium·Gemini 4 Hydrogen·Gemini 4 Neon 사고 수준 MEDIUM — Gemini는 같은 지시문·스키마로 `eval_models.gemini_classify`가 실행, 2단계 생략 후보: Sonnet 사고 끔·Sonnet medium·Opus 5.5 medium) → 심사 모델(기본 `claude-fable-5-2`, effort high)이 모델명 없이 채점(남은 중복·과거·무관·섹션 오류·중요 누락 건수, 요약·종합 점수, 2단계 그룹·과거 판정 정답 여부).
 - 실행: `workflow_dispatch`(기본 브랜치에 있을 때) 또는 `claude/**` 브랜치에서 측정 스크립트·워크플로를 바꾼 push. Secrets는 `ANTHROPIC_API_KEY`·`GEMINI_API_KEY`만 쓴다. 반복 횟수 `EVAL_REPEATS`(기본 2), 심사 모델 `EVAL_JUDGE_MODEL`·`EVAL_JUDGE_EFFORT`.
 - `EVAL_SET=confirm`(현재 워크플로 기본): Neon 확정 전 확인 측정 — 2단계 통과+Neon, 2단계 생략+Neon, 2단계 생략+Opus 5.5 medium, 반복 3회. 3단계는 운영 코드(`classify`)를 그대로 호출한다.

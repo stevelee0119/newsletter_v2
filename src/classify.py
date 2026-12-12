@@ -135,12 +135,16 @@ def classify(
         gemini이면 gemini_classify_model(기본 gemini-4-neon)·gemini_classify_thinking_level(기본 MEDIUM)로
         먼저 시도하고, 키 없음·SDK 없음·API 오류·응답 이상이면 경고를 남기고 Claude 경로(model)로 대체한다
         (발송이 Gemini 장애에 막히지 않게).
+      classify_fallback: true(기본) | false — false면 Gemini 실패 시 대체하지 않고 예외를 그대로 낸다
+        (모델 측정처럼 '대체된 결과'가 곧 측정 실패인 경우용).
     Claude 경로 선택 키는 _classify_claude 참고.
     """
     if str(config.get("classify_provider") or "anthropic").lower() == "gemini":
         try:
             return _classify_gemini(candidates, config, stats)
         except Exception as e:  # 어떤 실패든 Claude로 대체한다
+            if config.get("classify_fallback", True) is False:
+                raise
             log.warning("Gemini 분류 실패 — Claude(%s)로 대체: %s", config.get("model"), str(e)[:300])
             if stats is not None:
                 stats.clear()
