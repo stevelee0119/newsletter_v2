@@ -87,6 +87,8 @@ python -m src.main run
 |---|---|
 | `model` | 분류에 사용할 Claude 모델 (기본 `claude-sonnet-5`, thinking은 코드에서 비활성화) |
 | `classify_thinking` / `classify_effort` / `classify_max_tokens` | (선택) 분류 사고 설정. 미지정 시 사고 끔·모델 기본 effort·출력 한도 8000(현행). `adaptive`로 켜면 사고 토큰도 출력 한도에 포함되므로 한도를 함께 올릴 것 |
+| `classify_provider` / `gemini_classify_model` / `gemini_classify_thinking_level` | (선택) 3단계 분류 공급자. `gemini`이면 Gemini(기본 `gemini-4-neon`, 사고 수준 `MEDIUM`)로 먼저 분류하고 실패 시 `model`(Claude)로 자동 대체. 미지정 시 Claude(현행) |
+| `gemini_content_filter` | (선택) `false`이면 2단계 Gemini 콘텐츠 필터를 생략(3단계가 같은 판단 수행). 기본 `true` |
 | `gemini_model` | 2단계 콘텐츠 필터에 사용할 Gemini 모델 (기본 `gemini-3.5-flash`, `GEMINI_API_KEY` 미설정 시 건너뜀). 실행 로그에 토큰 사용량(in/out/thinking)을 남김 |
 | `lookback_hours` | 수집 시효 — 발송 시각 기준 몇 시간 이내 기사만 포함 (기본 24) |
 | `keywords` | 카테고리별 검색 키워드 목록 |

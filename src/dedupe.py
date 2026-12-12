@@ -191,6 +191,9 @@ def gemini_content_dedupe(articles: list[dict], config: dict, stats: dict | None
     GEMINI_API_KEY 미설정 시 건너뛴다(선택 기능).
     stats를 넘기면 모델·토큰·지연·모델 판단(duplicate_groups, stale_ids)을 채운다(모델 비교 측정용).
     """
+    if config.get("gemini_content_filter", True) is False:
+        log.info("gemini_content_filter=false — 2단계 콘텐츠 필터 생략(3단계가 같은 판단을 수행)")
+        return articles
     api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
         log.info("Gemini API 키 없음 — 2단계 콘텐츠 필터 건너뜀")

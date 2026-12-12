@@ -1,9 +1,10 @@
-"""Claude API 분류기 — 1회 호출로 섹션 배치 + 의미 중복 제거 + 중요도 정렬."""
+"""3단계 분류기 — 1회 호출로 섹션 배치 + 의미 중복 제거 + 중요도 정렬 + 요약(Claude 기본, Gemini 선택·Claude 대체)."""
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 
 import anthropic
@@ -91,21 +92,24 @@ def _create(client, call_kwargs: dict, **extra):
         return stream.get_final_message()
 
 
-def classify(
-    candidates: list[dict], config: dict, stats: dict | None = None
-) -> tuple[dict[str, list[dict]], str]:
-    """후보 기사를 섹션별로 배치해 ({section_key: [기사]}, daily_summary)를 반환.
+def _assemble(result: dict, candidates: list[dict], limits: dict) -> tuple[dict[str, list[dict]], str]:
+    """모델 응답(섹션별 id 배열·daily_summary)을 기사 목록으로 조립한다(중복 id·범위 밖 id 제거, 섹션 상한 적용)."""
+    sections: dict[str, list[dict]] = {}
+    used: set[int] = set()
+    for key in SECTION_KEYS:
+        picked = []
+        for i in result.get(key, []):
+            if isinstance(i, int) and 0 <= i < len(candidates) and i not in used:
+                picked.append(candidates[i])
+                used.add(i)
+        limit = limits.get(key)
+        sections[key] = picked[:limit] if limit else picked
+    daily_summary = str(result.get("daily_summary") or "").strip()
+    return sections, daily_summary
 
-    config 선택 키(없으면 기존 동작):
-      classify_thinking: "off"(기본, 사고 끔) | "adaptive"(적응형 사고)
-      classify_effort:   "low" | "medium" | "high" 등(output_config.effort, 미지정 시 모델 기본값)
-      classify_max_tokens: 출력 한도(기본 8000; 사고를 켜면 사고 토큰도 여기에 포함됨)
-    stats를 넘기면 모델·토큰·지연·사고 설정을 채운다(모델 비교 측정용).
-    """
-    limits = config.get("section_limits") or {}
-    client = anthropic.Anthropic()
 
-    articles_payload = [
+def _payload(candidates: list[dict]) -> list[dict]:
+    return [
         {
             "id": i,
             "title": a["title"],
@@ -116,10 +120,97 @@ def classify(
         for i, a in enumerate(candidates)
     ]
 
-    system = SYSTEM_PROMPT.format(
-        section_desc=SECTION_DESC,
-        limits=json.dumps(limits, ensure_ascii=False),
+
+def _system(limits: dict) -> str:
+    return SYSTEM_PROMPT.format(section_desc=SECTION_DESC, limits=json.dumps(limits, ensure_ascii=False))
+
+
+def classify(
+    candidates: list[dict], config: dict, stats: dict | None = None
+) -> tuple[dict[str, list[dict]], str]:
+    """후보 기사를 섹션별로 배치해 ({section_key: [기사]}, daily_summary)를 반환.
+
+    config 선택 키(없으면 기존 동작 = Claude):
+      classify_provider: "anthropic"(기본) | "gemini"
+        gemini이면 gemini_classify_model(기본 gemini-4-neon)·gemini_classify_thinking_level(기본 MEDIUM)로
+        먼저 시도하고, 키 없음·SDK 없음·API 오류·응답 이상이면 경고를 남기고 Claude 경로(model)로 대체한다
+        (발송이 Gemini 장애에 막히지 않게).
+    Claude 경로 선택 키는 _classify_claude 참고.
+    """
+    if str(config.get("classify_provider") or "anthropic").lower() == "gemini":
+        try:
+            return _classify_gemini(candidates, config, stats)
+        except Exception as e:  # 어떤 실패든 Claude로 대체한다
+            log.warning("Gemini 분류 실패 — Claude(%s)로 대체: %s", config.get("model"), str(e)[:300])
+            if stats is not None:
+                stats.clear()
+                stats["fallback_from"] = config.get("gemini_classify_model", "gemini-4-neon")
+                stats["fallback_reason"] = str(e)[:300]
+    return _classify_claude(candidates, config, stats)
+
+
+def _classify_gemini(
+    candidates: list[dict], config: dict, stats: dict | None = None
+) -> tuple[dict[str, list[dict]], str]:
+    """3단계를 Gemini로 실행한다(Claude와 같은 지시문·JSON 스키마·입력)."""
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY 미설정")
+    from google import genai
+
+    limits = config.get("section_limits") or {}
+    model = config.get("gemini_classify_model", "gemini-4-neon")
+    level = str(config.get("gemini_classify_thinking_level") or "MEDIUM").upper()
+    started = time.monotonic()
+    response = genai.Client(api_key=api_key).models.generate_content(
+        model=model,
+        contents="기사 목록:\n" + json.dumps(_payload(candidates), ensure_ascii=False),
+        config={
+            "system_instruction": _system(limits),
+            "response_mime_type": "application/json",
+            "response_json_schema": _schema(),
+            "thinking_config": {"thinking_level": level},
+        },
     )
+    text = response.text
+    if not text:
+        raise RuntimeError("Gemini 분류 응답이 비어 있습니다")
+    result = json.loads(text)
+    missing = [k for k in (*SECTION_KEYS, "daily_summary") if k not in result]
+    if missing:
+        raise RuntimeError(f"Gemini 분류 응답에 필드 누락: {missing}")
+    u = getattr(response, "usage_metadata", None)
+    tokens = {
+        "input_tokens": getattr(u, "prompt_token_count", 0) or 0,
+        "output_tokens": (getattr(u, "candidates_token_count", 0) or 0) + (getattr(u, "thoughts_token_count", 0) or 0),
+        "thinking_tokens": getattr(u, "thoughts_token_count", 0) or 0,
+    }
+    log.info(
+        "분류 완료 (Gemini %s, 입력 %d건, 토큰 in=%d out=%d thinking=%d)",
+        model, len(candidates), tokens["input_tokens"], tokens["output_tokens"], tokens["thinking_tokens"],
+    )
+    if stats is not None:
+        stats.update(provider="gemini", model=model, thinking=f"level={level}", effort=level.lower(),
+                     latency_s=round(time.monotonic() - started, 1), **tokens)
+    return _assemble(result, candidates, limits)
+
+
+def _classify_claude(
+    candidates: list[dict], config: dict, stats: dict | None = None
+) -> tuple[dict[str, list[dict]], str]:
+    """Claude로 분류한다.
+
+    config 선택 키(없으면 기존 동작):
+      classify_thinking: "off"(기본, 사고 끔) | "adaptive"(적응형 사고)
+      classify_effort:   "low" | "medium" | "high" 등(output_config.effort, 미지정 시 모델 기본값)
+      classify_max_tokens: 출력 한도(기본 8000; 사고를 켜면 사고 토큰도 여기에 포함됨)
+    stats를 넘기면 모델·토큰·지연·사고 설정을 채운다(모델 비교 측정용).
+    """
+    limits = config.get("section_limits") or {}
+    client = anthropic.Anthropic()
+
+    articles_payload = _payload(candidates)
+    system = _system(limits)
 
     thinking_mode = str(config.get("classify_thinking") or "off").lower()
     effort = config.get("classify_effort")
@@ -169,6 +260,7 @@ def classify(
     if stats is not None:
         usage = response.usage
         stats.update(
+            provider="anthropic",
             model=call_kwargs["model"],
             thinking=used_thinking,
             effort=effort,
@@ -198,15 +290,4 @@ def classify(
         len(candidates), response.usage.input_tokens, response.usage.output_tokens,
     )
 
-    sections: dict[str, list[dict]] = {}
-    used: set[int] = set()
-    for key in SECTION_KEYS:
-        picked = []
-        for i in result.get(key, []):
-            if isinstance(i, int) and 0 <= i < len(candidates) and i not in used:
-                picked.append(candidates[i])
-                used.add(i)
-        limit = limits.get(key)
-        sections[key] = picked[:limit] if limit else picked
-    daily_summary = str(result.get("daily_summary") or "").strip()
-    return sections, daily_summary
+    return _assemble(result, candidates, limits)

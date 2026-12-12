@@ -43,7 +43,8 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          EVAL_REPEATS: ${{ inputs.repeats || '2' }}
+          EVAL_REPEATS: ${{ inputs.repeats || '3' }}
+          EVAL_SET: confirm
         run: python -m scripts.eval_models
 
       - name: Upload report
