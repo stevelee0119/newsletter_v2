@@ -52,10 +52,12 @@ newsletter_v2/
 │   ├── deliver.py                  # 카카오톡·텔레그램·Notion 발송, GitHub Secret 자동 갱신
 │   └── main.py                     # 오케스트레이션 (generate / send / run)
 ├── scripts/
-│   └── kakao_auth.py               # 카카오 최초 토큰 발급 도우미 (로컬 1회 실행)
+│   ├── kakao_auth.py               # 카카오 최초 토큰 발급 도우미 (로컬 1회 실행)
+│   └── eval_models.py              # AI 모델 비교 실측 (발송·커밋 없음, out/eval/에 보고서)
 ├── newsletters/                    # 발송된 뉴스레터 아카이브 (자동 커밋됨)
 └── .github/workflows/
-    └── newsletter.yml              # 스케줄러 (05:30 KST 1회 실행)
+    ├── newsletter.yml              # 스케줄러 (05:30 KST 1회 실행)
+    └── model-eval.yml              # 모델 비교 실측 (수동 또는 측정 스크립트 변경 push 시, 아티팩트만 남김)
 ```
 
 ## 빠른 시작
@@ -84,7 +86,8 @@ python -m src.main run
 | 항목 | 설명 |
 |---|---|
 | `model` | 분류에 사용할 Claude 모델 (기본 `claude-sonnet-5`, thinking은 코드에서 비활성화) |
-| `gemini_model` | 2단계 콘텐츠 필터에 사용할 Gemini 모델 (기본 `gemini-3.5-flash`, `GEMINI_API_KEY` 미설정 시 건너뜀) |
+| `classify_thinking` / `classify_effort` / `classify_max_tokens` | (선택) 분류 사고 설정. 미지정 시 사고 끔·모델 기본 effort·출력 한도 8000(현행). `adaptive`로 켜면 사고 토큰도 출력 한도에 포함되므로 한도를 함께 올릴 것 |
+| `gemini_model` | 2단계 콘텐츠 필터에 사용할 Gemini 모델 (기본 `gemini-3.5-flash`, `GEMINI_API_KEY` 미설정 시 건너뜀). 실행 로그에 토큰 사용량(in/out/thinking)을 남김 |
 | `lookback_hours` | 수집 시효 — 발송 시각 기준 몇 시간 이내 기사만 포함 (기본 24) |
 | `keywords` | 카테고리별 검색 키워드 목록 |
 | `candidate_limits` | 1차 중복 제거 후 다음 단계에 넘길 카테고리별 후보 상한 |

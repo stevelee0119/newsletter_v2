@@ -84,10 +84,12 @@
      a. `duplicate_groups`: 제목이 크게 달라도 본문상 같은 사건인 기사 그룹(대표 선정은 1차와 동일한 media_rank/상세도 기준)
      b. `stale_ids`: 본문에 명시된 과거 날짜를 근거로, 새 진전 없이 재보도된 과거 기사(단순 배경 설명이나 오늘의 후속 진전 기사는 제외 — 애매하면 탈락시키지 않음)
    - API 실패(429/네트워크 오류 등) 시 경고 로그만 남기고 원본 후보 목록을 그대로 반환(그레이스풀 스킵)
+   - 응답의 `usage_metadata`(입력·출력·사고 토큰)를 로그에 남긴다(비용 실측용, 2026-12-12)
 3. **3차 (Claude, `src/classify.py::classify`, 최종 안전망)**
    - 1·2차를 통과한 후보에 대해 섹션 분류·중요도 정렬과 **동시에** 같은 중복/과거 기사 판단을 마지막으로 한 번 더 수행(1·2차가 완벽하지 않으므로)
    - 페이로드: id, 제목, 언론사, 검색 키워드, 본문 발췌(2차와 동일한 `_content_excerpt`, 500자)
    - `thinking: {"type": "disabled"}` 명시 — sonnet-5는 thinking이 기본 활성화라 비활성화하지 않으면 `max_tokens`를 소진해 응답이 비는 문제가 있었음(§6 리스크 참조)
+   - (2026-12-12) 사고 설정을 config로 선택 가능: `classify_thinking`(`off` 기본 = 위 폴백 체인 / `adaptive`), `classify_effort`(`output_config.effort`), `classify_max_tokens`(기본 8000). 호출은 스트리밍(`messages.stream` → `get_final_message`)으로 해 출력 한도를 키워도 요청 시간 제한에 걸리지 않는다
 
 ### 3.4 분류 (Classifier) — `src/classify.py`
 - Claude API 1회 호출 (structured output, JSON 스키마 강제)로 섹션 배치 + 중요도 정렬 + 중복/과거 기사 최종 확인 + 무관 기사 탈락 + 하루 요약을 동시 수행
@@ -201,6 +203,9 @@ GitHub Actions (cron 05:30 KST 1회)
 | 키 | 설명 | 기본값 |
 |---|---|---|
 | `model` | 분류에 사용할 Claude 모델 | `claude-sonnet-5` |
+| `classify_thinking` | 분류 사고 설정 `off`/`adaptive` (선택) | `off` |
+| `classify_effort` | 분류 `output_config.effort` (선택) | 모델 기본값 |
+| `classify_max_tokens` | 분류 출력 한도(사고 토큰 포함) | 8000 |
 | `gemini_model` | 2단계 콘텐츠 필터에 사용할 Gemini 모델 | `gemini-3.5-flash` |
 | `lookback_hours` | 수집 시효(시간) | 24 |
 | `candidate_limits` | 1차 중복 제거 후 카테고리별 후보 상한 | 특검25/국방60/법조60/판결25/일정15 |
@@ -211,6 +216,12 @@ GitHub Actions (cron 05:30 KST 1회)
 | `media_rank` | 언론사 우선순위(중복 대표 선정) | — |
 | `source_blocklist` | 수집 제외 언론사 | `[]` |
 | `fixed_links` | 뉴스레터 말미 고정 링크 | 주요사설(네이버) |
+
+### 모델 비교 실측 — `scripts/eval_models.py`, `.github/workflows/model-eval.yml` (2026-12-12)
+- 목적: 2단계·3단계 모델과 사고 설정, 2단계 생략안을 같은 날 같은 후보로 비교한다. 발송·커밋을 하지 않고 결과는 `out/eval/`(아티팩트 `model-eval-report`)에만 남긴다.
+- 흐름: 수집 → 1차 중복 제거 → 본문 복원(공통 입력) → 2단계 조건(`gemini-3.8-flash`/`gemini-4-hydrogen`) → 3단계 조건(2단계 통과 후보: Sonnet 사고 끔·Sonnet adaptive low/medium·Haiku 5.5·Opus 5.5 medium, 2단계 생략 후보: Sonnet 사고 끔·Sonnet medium·Opus medium) → 심사 모델(기본 `claude-fable-5-2`, effort high)이 모델명 없이 채점(남은 중복·과거·무관·섹션 오류·중요 누락 건수, 요약·종합 점수, 2단계 그룹·과거 판정 정답 여부).
+- 실행: `workflow_dispatch`(기본 브랜치에 있을 때) 또는 `claude/**` 브랜치에서 측정 스크립트·워크플로를 바꾼 push. Secrets는 `ANTHROPIC_API_KEY`·`GEMINI_API_KEY`만 쓴다. 반복 횟수 `EVAL_REPEATS`(기본 2), 심사 모델 `EVAL_JUDGE_MODEL`·`EVAL_JUDGE_EFFORT`.
+- 한계: 심사도 LLM 판단이므로 절대 정답이 아니다. 하루치 후보로만 잰다.
 
 `src/dedupe.py`의 `CONTENT_EXCERPT_CHARS`(기본 500) — Gemini·Claude에 넘기는 본문 발췌 길이. 코드 상수이며 config.yaml에는 없음(비용에 직접 영향, §6 참조).
 

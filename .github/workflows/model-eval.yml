@@ -1,0 +1,55 @@
+name: model-eval
+
+# AI 모델 비교 실측(발송·커밋 없음). 결과는 아티팩트(model-eval-report)로만 남는다.
+# workflow_dispatch는 이 파일이 기본 브랜치에 있어야 쓸 수 있으므로, 개발 브랜치에서는
+# 측정 스크립트·이 워크플로를 바꾼 push로 실행한다.
+on:
+  workflow_dispatch:
+    inputs:
+      repeats:
+        description: "조건별 반복 횟수"
+        required: false
+        default: "2"
+  push:
+    branches:
+      - "claude/**"
+    paths:
+      - "scripts/eval_models.py"
+      - ".github/workflows/model-eval.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: model-eval
+  cancel-in-progress: false
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run model comparison (no delivery)
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          EVAL_REPEATS: ${{ inputs.repeats || '2' }}
+        run: python -m scripts.eval_models
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: model-eval-report
+          path: out/eval/
+          if-no-files-found: warn

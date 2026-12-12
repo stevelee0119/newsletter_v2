@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 
 import anthropic
 
@@ -84,8 +85,23 @@ def _schema() -> dict:
     }
 
 
-def classify(candidates: list[dict], config: dict) -> tuple[dict[str, list[dict]], str]:
-    """후보 기사를 섹션별로 배치해 ({section_key: [기사]}, daily_summary)를 반환."""
+def _create(client, call_kwargs: dict, **extra):
+    """스트리밍으로 호출해 최종 메시지를 받는다(사고를 켜고 출력 한도를 키워도 요청 시간 제한에 걸리지 않게)."""
+    with client.messages.stream(**call_kwargs, **extra) as stream:
+        return stream.get_final_message()
+
+
+def classify(
+    candidates: list[dict], config: dict, stats: dict | None = None
+) -> tuple[dict[str, list[dict]], str]:
+    """후보 기사를 섹션별로 배치해 ({section_key: [기사]}, daily_summary)를 반환.
+
+    config 선택 키(없으면 기존 동작):
+      classify_thinking: "off"(기본, 사고 끔) | "adaptive"(적응형 사고)
+      classify_effort:   "low" | "medium" | "high" 등(output_config.effort, 미지정 시 모델 기본값)
+      classify_max_tokens: 출력 한도(기본 8000; 사고를 켜면 사고 토큰도 여기에 포함됨)
+    stats를 넘기면 모델·토큰·지연·사고 설정을 채운다(모델 비교 측정용).
+    """
     limits = config.get("section_limits") or {}
     client = anthropic.Anthropic()
 
@@ -105,12 +121,18 @@ def classify(candidates: list[dict], config: dict) -> tuple[dict[str, list[dict]
         limits=json.dumps(limits, ensure_ascii=False),
     )
 
+    thinking_mode = str(config.get("classify_thinking") or "off").lower()
+    effort = config.get("classify_effort")
+    output_config: dict = {"format": {"type": "json_schema", "schema": _schema()}}
+    if effort:
+        output_config["effort"] = effort
+
     # API 호출 공통 파라미터 구성
     call_kwargs = {
         "model": config.get("model", "claude-haiku-4-5"),
-        "max_tokens": 8000,
+        "max_tokens": int(config.get("classify_max_tokens") or 8000),
         "system": system,
-        "output_config": {"format": {"type": "json_schema", "schema": _schema()}},
+        "output_config": output_config,
         "messages": [
             {
                 "role": "user",
@@ -119,29 +141,43 @@ def classify(candidates: list[dict], config: dict) -> tuple[dict[str, list[dict]
         ],
     }
 
-    # 최신 Claude 모델(claude-sonnet-5-5 등)은 사고 비활성화 시 {"type": "between_tools"}를 요구함
-    # 모델 버전 간 호환성을 보장하기 위해 between_tools -> disabled -> 생략 순서로 폴백 처리
-    try:
-        response = client.messages.create(
-            **call_kwargs,
-            thinking={"type": "between_tools"},
+    started = time.monotonic()
+    if thinking_mode == "adaptive":
+        used_thinking = "adaptive"
+        response = _create(client, call_kwargs, thinking={"type": "adaptive"})
+    else:
+        # 최신 Claude 모델(claude-sonnet-5-5 등)은 사고 비활성화 시 {"type": "between_tools"}를 요구함
+        # 모델 버전 간 호환성을 보장하기 위해 between_tools -> disabled -> 생략 순서로 폴백 처리
+        try:
+            used_thinking = "between_tools"
+            response = _create(client, call_kwargs, thinking={"type": "between_tools"})
+        except anthropic.BadRequestError as e:
+            if "thinking" in str(e):
+                log.warning("thinking={'type': 'between_tools'} 호출 실패, {'type': 'disabled'}로 재시도: %s", e)
+                try:
+                    used_thinking = "disabled"
+                    response = _create(client, call_kwargs, thinking={"type": "disabled"})
+                except anthropic.BadRequestError as e2:
+                    if "thinking" in str(e2):
+                        log.warning("thinking={'type': 'disabled'} 호출 실패, thinking 파라미터 제외 후 재시도: %s", e2)
+                        used_thinking = "omitted"
+                        response = _create(client, call_kwargs)
+                    else:
+                        raise
+            else:
+                raise
+    if stats is not None:
+        usage = response.usage
+        stats.update(
+            model=call_kwargs["model"],
+            thinking=used_thinking,
+            effort=effort,
+            stop_reason=response.stop_reason,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            cache_read_tokens=getattr(usage, "cache_read_input_tokens", 0) or 0,
+            latency_s=round(time.monotonic() - started, 1),
         )
-    except anthropic.BadRequestError as e:
-        if "thinking" in str(e):
-            log.warning("thinking={'type': 'between_tools'} 호출 실패, {'type': 'disabled'}로 재시도: %s", e)
-            try:
-                response = client.messages.create(
-                    **call_kwargs,
-                    thinking={"type": "disabled"},
-                )
-            except anthropic.BadRequestError as e2:
-                if "thinking" in str(e2):
-                    log.warning("thinking={'type': 'disabled'} 호출 실패, thinking 파라미터 제외 후 재시도: %s", e2)
-                    response = client.messages.create(**call_kwargs)
-                else:
-                    raise
-        else:
-            raise
 
     if response.stop_reason == "refusal":
         raise RuntimeError("분류 요청이 거부되었습니다 (stop_reason=refusal)")
