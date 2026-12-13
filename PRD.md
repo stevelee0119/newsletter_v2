@@ -100,6 +100,7 @@
   - 3️⃣ 법조·공직·수사기관 동향 — [국회·정부] [법조일반] [사법·수사기관]
   - 4️⃣ 🧑‍⚖️ 오늘의 주요 판결
   - 5️⃣ 🗓️ 오늘의 주요 일정 종합 (+ 고정 링크: 네이버 주요사설)
+  - 6️⃣ 📰 오늘의 조간 1면 톱 (§3.5.1, 2026-12-14 추가)
 - 서브섹션별 최대 기사 수는 config(`section_limits`)에서 관리
 - **`daily_summary`**: 같은 호출에서 오늘 전체 기사 중 가장 중요한 흐름을 130자 이내 한국어 한 문장으로 요약(구체적 사건·인물 중심, 상투적 문구 금지) — 분류 호출 1회에 통합. 현재 발송본에는 쓰지 않음(스키마 유지)
 
@@ -108,6 +109,19 @@
 - 산출물 2종:
   - `newsletters/YYYY-MM-DD.md` — 저장소에 커밋되는 전문 아카이브
   - `out/newsletter.txt` — 텔레그램 발송용 전문(아카이브와 같은 내용)
+
+### 3.5.1 조간 1면 톱 (`src/frontpage.py`, 2026-12-14 추가)
+- 목적: 10개 조간의 오늘자 1면 톱 제목을 뉴스레터 말미 6️⃣ 섹션에 싣는다(아침 브리핑은 커밋된 뉴스레터 파일을 읽어 사용)
+- 신문·순서(config `frontpage.papers`, 네이버 언론사 코드 oid): 조선일보 023, 중앙일보 025, 동아일보 020, 매일경제 009, 한국경제 015, 국민일보 005, 한겨레 028, 서울신문 081, 경향신문 032, 세계일보 022
+- 출처: 네이버 뉴스 '신문보기'(언론사가 제공한 지면 게재 목록). 신문별로 오늘(KST) 날짜 페이지의 **A1면 첫 기사**를 1면 톱으로 본다
+  1. `https://news.naver.com/main/list.naver?mode=LPOD&mid=sec&oid={oid}&listType=paper&date={YYYYMMDD}` — `<h4 class="paper_h4">A1면</h4>` 뒤 첫 `<dt><a>`
+  2. (1이 실패하면) `https://media.naver.com/press/{oid}/newspaper?date={YYYYMMDD}` — `<span class="page_notation"><em>A1</em>면</span>` 블록의 첫 `<a>…<strong>제목</strong>`
+  - 링크는 `https://n.news.naver.com/mnews/article/{oid}/{기사ID}`로 정규화
+- 요청: 신문당 타임아웃 `timeout_seconds`(기본 10초)·1회 재시도, 5개 병렬. 2026-12-14 러너 실측 10개 전체 약 3초
+- 실패 처리(추측 금지): 두 출처 모두 A1면을 못 찾으면 그 신문은 `• 신문명 | 확인 못 함`. 10개 모두 실패하면 `• (오늘자 지면 목록을 확인하지 못함 — 휴간일이거나 출처 접속 실패)` 한 줄. **일요일**은 수집하지 않고 `• (일요일 — 조간 미발행)`. 수집 중 어떤 예외도 밖으로 내지 않으며, `generate()`도 한 번 더 감싸 실패 시 섹션만 생략하고 뉴스레터는 정상 생성
+- 조판: `• 신문명 | 제목` 다음 줄에 링크(기존 `_bullets`와 같은 2줄 구조라 텔레그램 분할 경계 규칙과 호환)
+- 시험: `python -m src.main frontpage` — 1면 섹션만 수집해 표준출력에 찍고, 파일 생성·커밋·발송은 하지 않는다
+- 한계: '첫 기사 = 톱'은 네이버 목록 순서(언론사 제공) 기준이며 지면 배치를 직접 확인한 것은 아니다. 대조 결과 동아일보는 12-14 하루 자사 PDF 지면 목록과 첫 기사가 같았고, 매일경제는 12-07~14 발행일 7일 중 4일 자사 '오늘의 매경' 목록과 첫 기사가 달랐다(§6)
 
 ### 3.6 신선도 이중 검증 (`filter_resolved_freshness`)
 Google News의 `pubDate`는 원문 재크롤링/업데이트 시점으로 갱신되어 실제 최초 발행일보다 최신으로 표시되는 경우가 있다. 분류 완료 후 최종 선정된 기사에 대해 다음 순서로 재검증한다:
@@ -152,7 +166,8 @@ GitHub Actions (cron 05:07 KST 1회)
  ├─ 4. gemini dedupe : (선택) 본문 기반 중복 묶기 + 과거 기사 판단
  ├─ 5. classify      : Gemini 4 Neon 1회 호출 (분류+중복/과거기사 최종확인+정렬+daily_summary, JSON 강제, 일시 오류 재시도·대체 없음)
  ├─ 6. freshness     : 최종 선정 기사의 실제 발행 시각 2차 재검증
- ├─ 7. format        : 뉴스레터 조판 ──> newsletters/YYYY-MM-DD.md 커밋
+ ├─ 6b. frontpage    : 네이버 신문보기에서 10개 조간 A1면 첫 기사(실패해도 본 흐름 계속)
+ ├─ 7. format        : 뉴스레터 조판(6️⃣ 1면 톱 포함) ──> newsletters/YYYY-MM-DD.md 커밋
  └─ 8. deliver       : 생성 완료 즉시(대기 없음) 텔레그램(전문)
 ```
 
@@ -162,9 +177,10 @@ GitHub Actions (cron 05:07 KST 1회)
 | 수집·링크복원·본문추출·신선도재검증 | `src/collect.py` |
 | 1차 로컬 중복 제거 + 2차 Gemini 콘텐츠 필터 | `src/dedupe.py` |
 | 3차 분류 (Gemini 4 Neon, 최종 안전망; Claude 경로 선택 가능) | `src/classify.py` |
+| 조간 1면 톱 수집 | `src/frontpage.py` |
 | 조판 | `src/format_newsletter.py` |
 | 발송 (텔레그램) | `src/deliver.py` |
-| 오케스트레이션 (generate / send) | `src/main.py` |
+| 오케스트레이션 (generate / send / frontpage) | `src/main.py` |
 | 스케줄러 | `.github/workflows/newsletter.yml` |
 | 모델 비교 실측 | `scripts/eval_models.py`, `.github/workflows/model-eval.yml` |
 
@@ -209,6 +225,7 @@ GitHub Actions (cron 05:07 KST 1회)
 | `media_rank` | 언론사 우선순위(중복 대표 선정) | — |
 | `source_blocklist` | 수집 제외 언론사 | `[]` |
 | `fixed_links` | 뉴스레터 말미 고정 링크 | 주요사설(네이버) |
+| `frontpage.enabled` / `frontpage.timeout_seconds` / `frontpage.papers` | 조간 1면 톱 섹션 사용 여부·신문당 요청 타임아웃(초)·신문 목록(`name`, 네이버 `oid`, 표기 순서) | `true` / `10` / 10개 신문(§3.5.1) |
 
 ### 모델 비교 실측 — `scripts/eval_models.py`, `.github/workflows/model-eval.yml` (2026-12-12)
 - 목적: 2단계·3단계 모델과 사고 설정, 2단계 생략안을 같은 날 같은 후보로 비교한다. 발송·커밋을 하지 않고 결과는 `out/eval/`(아티팩트 `model-eval-report`)에만 남긴다.
@@ -247,6 +264,7 @@ GitHub Actions (cron 05:07 KST 1회)
 | **간접 의존성 충돌 및 구글 뉴스 링크 복원 전면 재발(2026-10-04 발견)** | 직접 의존성만 상한을 걸었으나, `googlenewsdecoder`의 하위 의존성인 `selectolax`가 상한 없이 방치되어 2026-10-03 15:23(UTC) 배포된 `selectolax 1.0.0`(구형 파서 삭제)으로 자동 업그레이드됨 → `googlenewsdecoder` import 시 `ImportError`로 모듈 로드가 무력화되어 10/04~10/06 3일간 모든 링크가 구글 긴 링크로 노출됨. **대응**: (1) `requirements.txt`에 `selectolax>=0.4.12,<1.0`을 직접 명시해 상한 고정, (2) `src/collect.py`에 외부 라이브러리 없이 `requests`와 정규식만으로 Google RPC를 직접 호출해 원문 URL을 복원하는 **자체 내장 디코더(`_decode_google_news_standalone`)**를 2차 안전망으로 탑재하여 향후 라이브러리 고장 시에도 100% 자립 복원 가능하도록 개선 |
 | **멀티스레드 C-extension 메모리 충돌(2026-10-21 발견)** | `resolve_links` 병렬 실행 시 `trafilatura`(`lxml` C 라이브러리)와 `selectolax`가 glibc 메모리 할당자와 충돌해 `free(): invalid pointer`(SIGABRT, exit code 134)로 중단되는 간헐적 문제 발생. **대응**: `trafilatura.extract` 호출부를 `threading.Lock()`으로 직렬화 보호하고, C 바인딩이 없는 순수 Python 자체 디코더를 1차로 우선 사용하도록 변경 |
 | **의존성 상한 의도적 상향(2026-12-07)** | 상한 정책에 따라 막혀 있던 메이저 업데이트를 재검증 후 반영: `anthropic>=2.17,<3`, `google-genai>=3.7,<4`, `selectolax>=1.0.2,<2`, `googlenewsdecoder>=0.2.2,<0.3`(0.2.2부터 `selectolax` 1.x와 함께 import·디코딩 정상 — 실제 구글 뉴스 RSS 링크 3건 복원 실측). 워크플로 액션은 `actions/checkout@v7`·`actions/setup-python@v7`. 검증 범위: 새 버전 설치·전 모듈 import·SDK 호출 인자(`output_config`·`thinking`·`response_json_schema`) 수용 여부·링크 복원. **Claude·Gemini 실제 호출은 API 키가 없는 환경이라 미검증** — 병합 후 첫 `workflow_dispatch` 실행 로그로 확인할 것 |
+| **조간 1면 톱의 정확도·출처 의존(2026-12-14)** | 네이버 신문보기 A1면 목록의 첫 기사를 톱으로 간주하므로, 언론사가 넘긴 목록 순서가 실제 지면 배치와 다르면 톱이 아닌 1면 기사가 실릴 수 있음(매일경제는 자사 사이트 목록과 첫 기사가 자주 다름 — 대조 결과 §3.5.1). 네이버가 페이지 구조를 바꾸면 두 파서 모두 실패해 "확인 못 함"으로 표기되며 뉴스레터 생성은 계속됨 — 로그 `1면 톱 수집: N/10`으로 확인. 휴간일(신정·설·추석 연휴 등)은 지면 목록이 없어 전체 "확인 못 함" 한 줄로 표기 |
 | 사설 저장소일 경우 | Actions 무료 2,000분/월 한도 내 운영 가능하나 대기시간 포함 시 빠듯 → **공개 저장소 권장** |
 | RSS `pubDate` 누락/부정확 | 발행일 확인 불가 기사는 수집 단계에서 엄격 배제. `pubDate`가 부정확한 경우는 §3.6 신선도 이중 검증으로 보완 |
 | **URL에 발행일이 없는 언론사(네이버 등)** | 이전 버전은 URL 임베디드 날짜에만 의존해 이 경우 신선도 재검증이 무력화됐음 → 원문 페이지 메타태그 기반 실제 발행 시각(`page_published`)을 최우선 신호로 추가해 해결 |

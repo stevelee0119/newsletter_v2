@@ -25,8 +25,9 @@
   → 3. resolve_links: 후보 전체의 원문 링크 복원 + 본문 전체·실제 발행 시각 수집
   → 4. gemini dedupe: (선택) 본문 기반 중복 묶기 + 과거 기사 판단
   → 5. classify     : Gemini 4 Neon 1회 호출 (섹션 분류 + 중복/과거 기사 최종 확인 + 중요도 정렬), 일시 오류는 같은 모델로 재시도·대체 없음
-  → 6. format       : 과거 사례 포맷으로 조판 → newsletters/YYYY-MM-DD.md 커밋
-  → 7. deliver      : 생성 완료 즉시 텔레그램 발송 (대기 없음)
+  → 6. frontpage    : 네이버 신문보기에서 10개 조간 A1면 첫 기사 수집(약 3초, 실패해도 계속)
+  → 7. format       : 과거 사례 포맷으로 조판 → newsletters/YYYY-MM-DD.md 커밋
+  → 8. deliver      : 생성 완료 즉시 텔레그램 발송 (대기 없음)
 ```
 
 ## 뉴스레터 구성
@@ -36,6 +37,7 @@
 3. 법조·공직·수사기관 동향 — [국회·정부] [법조일반] [사법·수사기관]
 4. 🧑‍⚖️ 오늘의 주요 판결
 5. 🗓️ 오늘의 주요 일정 종합
+6. 📰 오늘의 조간 1면 톱 — 조선·중앙·동아·매경·한경·국민·한겨레·서울·경향·세계 순, 네이버 신문보기의 오늘자 A1면 첫 기사(못 찾으면 "확인 못 함", 일요일은 미발행 표기)
 
 ## 프로젝트 구조
 
@@ -47,9 +49,10 @@ newsletter_v2/
 │   ├── collect.py                  # Google News RSS 수집 (키워드별 병렬, 24시간 필터), 원문 링크·본문·발행시각 복원
 │   ├── dedupe.py                   # 1차 로컬 중복 제거 + 2차 Gemini 본문 기반 중복·과거 기사 필터
 │   ├── classify.py                 # 3단계 분류 (기본 Gemini 4 Neon, Claude 경로 선택 가능)
+│   ├── frontpage.py                # 조간 1면 톱 수집 (네이버 신문보기 A1면 첫 기사)
 │   ├── format_newsletter.py        # 뉴스레터 조판
 │   ├── deliver.py                  # 텔레그램 발송 (분할·재시도)
-│   └── main.py                     # 오케스트레이션 (generate / send / run)
+│   └── main.py                     # 오케스트레이션 (generate / send / run / frontpage)
 ├── scripts/
 │   └── eval_models.py              # AI 모델 비교 실측 (발송·커밋 없음, out/eval/에 보고서)
 ├── newsletters/                    # 발송된 뉴스레터 아카이브 (자동 커밋됨)
@@ -98,6 +101,7 @@ python -m src.main run
 | `media_rank` | 언론사 우선순위 (중복 기사 대표 선정 기준) |
 | `source_blocklist` | 수집에서 제외할 언론사 |
 | `fixed_links` | 뉴스레터 말미에 고정으로 붙는 링크 |
+| `frontpage` | 조간 1면 톱 섹션 — `enabled`(끄기), `timeout_seconds`(신문당 요청 타임아웃), `papers`(신문명·네이버 언론사 코드 `oid`, 적은 순서대로 표기) |
 
 실행 시각은 [`.github/workflows/newsletter.yml`](.github/workflows/newsletter.yml)의 cron으로 조정합니다. 당일분을 텔레그램으로 다시 보내려면 수동 실행에서 `force=false`, `resend=true`를 고릅니다.
 
