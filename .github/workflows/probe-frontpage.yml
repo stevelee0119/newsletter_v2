@@ -3,7 +3,7 @@ name: probe-frontpage
 on:
   push:
     branches: [claude/project-thread-obkcs6]
-    paths: [".github/workflows/probe-frontpage.yml", "scripts/probe_frontpage.py", "src/frontpage.py"]
+    paths: [".github/workflows/probe-frontpage.yml", "scripts/probe_frontpage.py", "src/frontpage.py", "src/main.py", "src/format_newsletter.py", "config.yaml"]
 permissions:
   contents: read
 jobs:
@@ -15,5 +15,9 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: pip install requests
-      - run: python scripts/probe_frontpage.py
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: 1면 톱 섹션만 수집·출력 (발송·커밋 없음)
+        run: time python -m src.main frontpage
+      - name: 파서·예외 경로 점검
+        run: PYTHONPATH=. python scripts/probe_frontpage.py
