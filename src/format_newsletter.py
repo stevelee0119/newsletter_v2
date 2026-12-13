@@ -27,8 +27,32 @@ def _subsection(label: str, articles: list[dict]) -> list[str]:
     return [f"[{label}]", *_bullets(articles), ""]
 
 
-def format_newsletter(sections: dict[str, list[dict]], config: dict, now: datetime) -> str:
-    """발송용 플레인 텍스트 뉴스레터 생성."""
+def frontpage_lines(frontpages: dict | None) -> list[str]:
+    """6️⃣ 조간 1면 톱 섹션. 수집하지 못한 신문은 추측 없이 '확인 못 함'."""
+    if frontpages is None:
+        return []
+    out = ["6️⃣ 📰 오늘의 조간 1면 톱", ""]
+    items = frontpages.get("items") or []
+    if frontpages.get("sunday"):
+        out.append("• (일요일 — 조간 미발행)")
+    elif items and not any(i.get("title") for i in items):
+        out.append("• (오늘자 지면 목록을 확인하지 못함 — 휴간일이거나 출처 접속 실패)")
+    else:
+        for i in items:
+            if i.get("title"):
+                out.append(f"• {i['name']} | {i['title']}")
+                if i.get("link"):
+                    out.append(i["link"])
+            else:
+                out.append(f"• {i['name']} | 확인 못 함")
+    out.append("")
+    return out
+
+
+def format_newsletter(
+    sections: dict[str, list[dict]], config: dict, now: datetime, frontpages: dict | None = None
+) -> str:
+    """발송용 플레인 텍스트 뉴스레터 생성. frontpages가 있으면 말미에 6️⃣ 조간 1면 톱을 붙인다."""
     out: list[str] = []
     out.append(f"🗞️ [{_header_date(now)} 국방·법무 주요 뉴스 브리핑] 🗞️")
     out.append("")
@@ -78,6 +102,11 @@ def format_newsletter(sections: dict[str, list[dict]], config: dict, now: dateti
         out.append(f"• {a['title']}{source} : {a['link']}")
     for fixed in config.get("fixed_links") or []:
         out.append(f"• {fixed['label']} : {fixed['url']}")
+    fp = frontpage_lines(frontpages)
+    if fp:
+        out.append("")
+        out.append("")
+        out.extend(fp)
     out.append("//끝//")
 
     # 연속 빈 줄 정리 (최대 2줄)

@@ -4,6 +4,7 @@
     python -m src.main generate   # 수집 -> 중복제거 -> 분류 -> 조판, 파일 산출
     python -m src.main send       # 생성된 산출물을 즉시 발송
     python -m src.main run        # generate + send (로컬 테스트용)
+    python -m src.main frontpage  # 조간 1면 톱만 수집해 출력 (발송·파일 생성 없음, 시험용)
 
 generate 산출물:
     newsletters/YYYY-MM-DD.md  — 저장소 커밋 대상(아카이브)
@@ -26,7 +27,8 @@ from .classify import classify
 from .collect import collect_all, filter_resolved_freshness, resolve_links
 from .dedupe import dedupe, gemini_content_dedupe
 from .deliver import deliver
-from .format_newsletter import format_newsletter
+from .format_newsletter import format_newsletter, frontpage_lines
+from .frontpage import fetch_frontpages
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("main")
@@ -86,7 +88,13 @@ def generate(force: bool = False) -> bool:
     if total_after != total_before:
         log.info("발행일 재검증으로 %d건 제외 (%d -> %d)", total_before - total_after, total_before, total_after)
 
-    full_text = format_newsletter(sections, config, now)
+    try:
+        frontpages = fetch_frontpages(config, now)
+    except Exception as e:  # 1면 섹션 실패가 뉴스레터 생성을 막지 않도록
+        log.warning("조간 1면 톱 수집 실패 — 섹션 생략: %s", e)
+        frontpages = None
+
+    full_text = format_newsletter(sections, config, now, frontpages)
 
     OUT_DIR.mkdir(exist_ok=True)
     ARCHIVE_DIR.mkdir(exist_ok=True)
@@ -125,6 +133,9 @@ def main() -> None:
         generate(force=force)
     elif cmd == "send":
         send()
+    elif cmd == "frontpage":
+        fp = fetch_frontpages(_load_config(), datetime.now(KST))
+        print("\n".join(frontpage_lines(fp)) or "(frontpage 비활성화)")
     elif cmd == "run":
         if generate(force=force):
             send()
