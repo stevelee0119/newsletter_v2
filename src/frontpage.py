@@ -16,7 +16,8 @@ from __future__ import annotations
 import html
 import logging
 import re
-from concurrent.futures import ThreadPoolExecutor
+import threading
+import time
 from datetime import datetime
 
 import requests
@@ -58,9 +59,12 @@ def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _article_link(href: str) -> str:
+def _article_link(href: str) -> str | None:
+    """네이버 기사 주소로 정규화. 네이버 기사 주소가 아니면 링크를 싣지 않는다(None)."""
     m = _ARTICLE_ID_RE.search(href)
-    return f"https://n.news.naver.com/mnews/article/{m.group(1)}/{m.group(2)}" if m else href
+    if not m or not href.startswith("https://n.news.naver.com/"):
+        return None
+    return f"https://n.news.naver.com/mnews/article/{m.group(1)}/{m.group(2)}"
 
 
 def _get(url: str, timeout: float) -> str | None:
@@ -122,20 +126,39 @@ def fetch_frontpages(config: dict, now: datetime) -> dict | None:
     ymd = now.strftime("%Y%m%d")
     timeout = float(cfg.get("timeout_seconds", 10))
 
-    def _safe(paper: dict) -> dict:
+    # requests의 timeout은 '무응답' 시간 제한이라 응답을 조금씩 흘리는 서버엔 무한정 묶일 수 있다.
+    # 신문별 수집을 데몬 스레드로 돌리고 전체 실제 경과 시간 기한(신문당 최대 요청 4회분 + 여유)을 둔다.
+    # 기한을 넘긴 신문은 "확인 못 함"으로 처리하고, 남은 데몬 스레드는 프로세스 종료를 막지 않는다.
+    results: dict[int, dict] = {}
+
+    def _worker(idx: int, paper: dict) -> None:
         try:
             got = fetch_one(str(paper["oid"]), ymd, timeout)
         except Exception as e:  # 어떤 오류도 본 흐름을 막지 않는다
             log.warning("1면 톱 수집 예외(%s): %s", paper.get("name"), e)
             got = None
+        results[idx] = got
+
+    threads = [
+        threading.Thread(target=_worker, args=(i, p), daemon=True, name=f"frontpage-{i}")
+        for i, p in enumerate(papers)
+    ]
+    for t in threads:
+        t.start()
+    deadline = time.monotonic() + float(cfg.get("total_deadline_seconds", timeout * 4 + 5))
+    for t in threads:
+        t.join(max(0.0, deadline - time.monotonic()))
+
+    items = []
+    for i, paper in enumerate(papers):
+        got = results.get(i)
         if got:
             log.info("1면 톱 %s: %s (%s)", paper["name"], got["title"], got["via"])
-            return {"name": paper["name"], "title": got["title"], "link": got["link"]}
-        log.info("1면 톱 %s: 확인 못 함", paper["name"])
-        return {"name": paper["name"], "title": None, "link": None}
-
-    with ThreadPoolExecutor(max_workers=min(len(papers), 5)) as ex:
-        items = list(ex.map(_safe, papers))
+            items.append({"name": paper["name"], "title": got["title"], "link": got["link"]})
+        else:
+            reason = "확인 못 함" if i in results else "확인 못 함(기한 초과)"
+            log.info("1면 톱 %s: %s", paper["name"], reason)
+            items.append({"name": paper["name"], "title": None, "link": None})
     ok = sum(1 for i in items if i["title"])
     log.info("1면 톱 수집: %d/%d", ok, len(items))
     return {"sunday": False, "items": items}

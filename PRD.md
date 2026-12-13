@@ -116,8 +116,8 @@
 - 출처: 네이버 뉴스 '신문보기'(언론사가 제공한 지면 게재 목록). 신문별로 오늘(KST) 날짜 페이지의 **A1면 첫 기사**를 1면 톱으로 본다
   1. `https://news.naver.com/main/list.naver?mode=LPOD&mid=sec&oid={oid}&listType=paper&date={YYYYMMDD}` — `<h4 class="paper_h4">A1면</h4>` 뒤 첫 `<dt><a>`
   2. (1이 실패하면) `https://media.naver.com/press/{oid}/newspaper?date={YYYYMMDD}` — `<span class="page_notation"><em>A1</em>면</span>` 블록의 첫 `<a>…<strong>제목</strong>`
-  - 링크는 `https://n.news.naver.com/mnews/article/{oid}/{기사ID}`로 정규화
-- 요청: 신문당 타임아웃 `timeout_seconds`(기본 10초)·1회 재시도, 5개 병렬. 2026-12-14 러너 실측 10개 전체 약 3초
+  - 링크는 `https://n.news.naver.com/mnews/article/{oid}/{기사ID}`로 정규화. href가 `https://n.news.naver.com/`로 시작하지 않거나 기사 ID 형식이 아니면 제목만 싣고 링크는 싣지 않음(외부 링크 유입 차단, 2026-12-14 보완)
+- 요청: 요청당 타임아웃 `timeout_seconds`(기본 10초)·1회 재시도, 10개 신문을 데몬 스레드로 동시 수집. `requests`의 timeout은 무응답 시간 제한일 뿐이라, 전체 실제 경과 시간 기한 `total_deadline_seconds`(기본 `timeout_seconds`×4+5 = 45초)을 넘긴 신문은 "확인 못 함"으로 처리하고 남은 스레드는 버린다(2026-12-14 보완). 2026-12-14 러너 실측 10개 전체 약 3초
 - 실패 처리(추측 금지): 두 출처 모두 A1면을 못 찾으면 그 신문은 `• 신문명 | 확인 못 함`. 10개 모두 실패하면 `• (오늘자 지면 목록을 확인하지 못함 — 휴간일이거나 출처 접속 실패)` 한 줄. **일요일**은 수집하지 않고 `• (일요일 — 조간 미발행)`. 수집 중 어떤 예외도 밖으로 내지 않으며, `generate()`도 한 번 더 감싸 실패 시 섹션만 생략하고 뉴스레터는 정상 생성
 - 조판: `• 신문명 | 제목` 다음 줄에 링크(기존 `_bullets`와 같은 2줄 구조라 텔레그램 분할 경계 규칙과 호환)
 - 시험: `python -m src.main frontpage` — 1면 섹션만 수집해 표준출력에 찍고, 파일 생성·커밋·발송은 하지 않는다
@@ -225,7 +225,7 @@ GitHub Actions (cron 05:07 KST 1회)
 | `media_rank` | 언론사 우선순위(중복 대표 선정) | — |
 | `source_blocklist` | 수집 제외 언론사 | `[]` |
 | `fixed_links` | 뉴스레터 말미 고정 링크 | 주요사설(네이버) |
-| `frontpage.enabled` / `frontpage.timeout_seconds` / `frontpage.papers` | 조간 1면 톱 섹션 사용 여부·신문당 요청 타임아웃(초)·신문 목록(`name`, 네이버 `oid`, 표기 순서) | `true` / `10` / 10개 신문(§3.5.1) |
+| `frontpage.enabled` / `frontpage.timeout_seconds` / `frontpage.total_deadline_seconds` / `frontpage.papers` | 조간 1면 톱 섹션 사용 여부·요청당 타임아웃(초)·1면 수집 전체 기한(초, 기본 timeout×4+5)·신문 목록(`name`, 네이버 `oid`, 표기 순서) | `true` / `10` / `45` / 10개 신문(§3.5.1) |
 
 ### 모델 비교 실측 — `scripts/eval_models.py`, `.github/workflows/model-eval.yml` (2026-12-12)
 - 목적: 2단계·3단계 모델과 사고 설정, 2단계 생략안을 같은 날 같은 후보로 비교한다. 발송·커밋을 하지 않고 결과는 `out/eval/`(아티팩트 `model-eval-report`)에만 남긴다.
