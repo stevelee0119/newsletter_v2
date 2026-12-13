@@ -1,0 +1,19 @@
+# 임시 시험 워크플로(PR 병합 전 삭제) — 텔레그램 발송 없음, 조회 결과를 로그로만 남김
+name: probe-frontpage
+on:
+  push:
+    branches: [claude/project-thread-obkcs6]
+    paths: [".github/workflows/probe-frontpage.yml", "scripts/probe_frontpage.py", "src/frontpage.py"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - run: python scripts/probe_frontpage.py
