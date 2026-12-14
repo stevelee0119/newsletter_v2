@@ -101,7 +101,7 @@ python -m src.main run
 | `media_rank` | 언론사 우선순위 (중복 기사 대표 선정 기준) |
 | `source_blocklist` | 수집에서 제외할 언론사 |
 | `fixed_links` | 뉴스레터 말미에 고정으로 붙는 링크 |
-| `frontpage` | 조간 1면 톱 섹션 — `enabled`(끄기), `timeout_seconds`(신문당 요청 타임아웃), `papers`(신문명·네이버 언론사 코드 `oid`, 적은 순서대로 표기) |
+| `frontpage` | 조간 1면 톱 섹션 — `enabled`(끄기), `timeout_seconds`(요청당 타임아웃), `total_deadline_seconds`(1면 수집 전체 기한, 기본 45초), `papers`(신문명·네이버 언론사 코드 `oid`, 적은 순서대로 표기) |
 
 실행 시각은 [`.github/workflows/newsletter.yml`](.github/workflows/newsletter.yml)의 cron으로 조정합니다. 당일분을 텔레그램으로 다시 보내려면 수동 실행에서 `force=false`, `resend=true`를 고릅니다.
 
