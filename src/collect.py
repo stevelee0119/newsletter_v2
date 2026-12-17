@@ -546,6 +546,7 @@ def filter_resolved_freshness(
     lookback_hours: int,
     *,
     drop_unverified: bool = False,
+    defer_unresolved: bool = False,
     now: datetime | None = None,
 ) -> list[dict]:
     """resolve_links() 이후 원문 기준 발행 시점으로 신선도를 재검증.
@@ -557,8 +558,10 @@ def filter_resolved_freshness(
       (2) page_published_date(원문의 날짜만 있는 값) — now-lookback이 속한 KST 날짜보다 앞이면 제외.
       (2') 그것도 없으면 URL 발행일 — 위 날짜에서 하루 더 여유(실제 게재보다 앞설 수 있음).
       (3) 셋 다 없으면 '미확인' — drop_unverified=True면 제외(fail-closed), 아니면 유지.
-    분류 전 1차 적용(drop_unverified=False)은 '과거로 확인된' 기사만 빼서 섹션 정원을
-    지키고, 최종 적용(config freshness_drop_unverified)은 미확인 기사까지 뺀다.
+    defer_unresolved=True면 링크가 아직 news.google.com(원문 미복원)인 미확인 기사는
+    원문 매체를 알 수 없으므로 제외를 미루고 유지한다(최종 복원 재시도 후 다시 판정).
+    분류 전 적용(defer_unresolved=True)은 원문은 열렸지만 발행일 표기가 아예 없는 매체
+    기사를 섹션 정원 배정 전에 빼고, 최종 적용은 남은 미확인 기사까지 뺀다.
     now: 기준 시각(파이프라인 시작 시각). 생략하면 호출 시각.
     """
     now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -570,7 +573,7 @@ def filter_resolved_freshness(
     today = now_utc.astimezone(KST).date()
 
     kept = []
-    unverified = []
+    deferred = 0
     for a in articles:
         page_dt = a.get("page_published")
         if page_dt is not None:
@@ -597,16 +600,16 @@ def filter_resolved_freshness(
             kept.append(a)
             continue
 
-        unverified.append(a)
-        if drop_unverified:
+        if drop_unverified and not (defer_unresolved and "news.google.com" in a["link"]):
             log.warning(
                 "발행일 확인 불가로 제외 (%s, %s): %s, pubDate=%s",
                 a["title"][:40], a.get("source"), a["link"][:80], a.get("published"),
             )
             continue
+        deferred += 1
         kept.append(a)
-    if unverified and not drop_unverified:
-        log.info("발행일 확인 불가 %d건 — 이 단계에서는 유지(최종 재검증에서 다시 판정)", len(unverified))
+    if deferred:
+        log.info("발행일 확인 불가 %d건 — 이 단계에서는 유지(최종 재검증에서 다시 판정)", deferred)
     return kept
 
 

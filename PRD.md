@@ -137,8 +137,8 @@ Google News의 `pubDate`는 원문 재크롤링 시점으로 갱신되어 실제
 4. 셋 다 없으면 **미확인** — `drop_unverified=True`면 제외(fail-closed), 아니면 유지
 
 적용 시점(`generate()`):
-- **분류 전(resolve_links 직후)**: `filter_previously_sent`(최근 `history_dedupe_days`일 발송본, 당일 파일 제외 — 강제 재생성 대비)로 이미 실린 URL을 빼고(스킴·`www.`/`m.`·`/amp` 경로·끝 슬래시 정규화), `filter_resolved_freshness(drop_unverified=False)`로 **과거로 확인된** 기사만 뺀다 — 과거 기사가 LLM 분류의 섹션 정원을 차지하지 못하게 함. 미확인 기사는 최종 링크 복원 재시도 기회를 위해 남김
-- **최종(분류·미복원 링크 재시도 후)**: `drop_unverified=freshness_drop_unverified`(기본 `true`)로 재판정
+- **분류 전(resolve_links 직후)**: `filter_previously_sent`(최근 `history_dedupe_days`일 발송본, 당일 파일 제외 — 강제 재생성 대비)로 이미 실린 URL을 빼고(스킴·`www.`/`m.`·`/amp` 경로·끝 슬래시 정규화), `filter_resolved_freshness(drop_unverified=freshness_drop_unverified, defer_unresolved=True)`로 **과거로 확인된 기사**와 **원문은 열렸지만 발행일 표기가 아예 없는 매체 기사**(2026-12-18 사용자 지시: 이런 매체는 대상에서 제외)를 뺀다 — LLM 분류의 섹션 정원을 차지하지 못하게 함. 원문 링크가 아직 `news.google.com`인(미복원) 미확인 기사만 최종 링크 복원 재시도 기회를 위해 남김
+- **최종(분류·미복원 링크 재시도 후)**: `drop_unverified=freshness_drop_unverified`(기본 `true`)로 재판정 — 복원 재시도 후에도 발행일을 확인 못 한 기사까지 제외
 - 2026-12-10~18 발송본 307건 재판정 실측: 24시간 초과로 확인돼 빠지는 기사 7건(모두 JTBC `/video/`, 5월 기사 포함), 미확인 제외 7건(구글 링크 미복원 2, 홈페이지·게시판·법무법인 홍보 페이지 등 4, 날짜 표기 없는 소규모 매체 1)
 - 보조: 2단계(Gemini)·3단계 분류 LLM 입력에 오늘 날짜(KST)와 기사별 `published`(원문 발행 시점)를 넣어, 발행일이 오늘·전날보다 앞이면 과거 기사로 빼도록 프롬프트에 명시
 
@@ -175,7 +175,7 @@ GitHub Actions (cron 05:07 KST 1회)
  ├─ 1. collect       : Google News RSS × 52 키워드 (병렬, 24시간 이내 작성분만) ──> 원시 기사 목록
  ├─ 2. dedupe        : 로컬 유사도 클러스터링(rapidfuzz+특이단어) ──> 후보 ≤185건
  ├─ 3. resolve_links : 후보 전체의 원문 링크·본문 전체·실제 발행 시각 복원(병렬)
- ├─ 3b. pre-filter    : 기발송 URL 제외 + 과거로 확인된 기사 제외(미확인은 유지)
+ ├─ 3b. pre-filter    : 기발송 URL 제외 + 과거 기사·발행일 표기 없는 매체 기사 제외(미복원 구글 링크만 유지)
  ├─ 4. gemini dedupe : (선택) 본문 기반 중복 묶기 + 과거 기사 판단
  ├─ 5. classify      : Gemini 4 Neon 1회 호출 (분류+중복/과거기사 최종확인+정렬+daily_summary, JSON 강제, 일시 오류 재시도·대체 없음)
  ├─ 6. freshness     : 최종 선정 기사 발행 시각 재검증(발행일 확인 불가 기사 제외)
@@ -230,7 +230,7 @@ GitHub Actions (cron 05:07 KST 1회)
 | `classify_max_tokens` | 분류 출력 한도(사고 토큰 포함) | 8000 |
 | `gemini_model` | 2단계 콘텐츠 필터에 사용할 Gemini 모델 (config 현재값 `gemini-4-hydrogen`, 키 미지정 시 코드 기본값) | `gemini-4-hydrogen` |
 | `lookback_hours` | 수집 시효(시간) | 24 |
-| `freshness_drop_unverified` | 최종 재검증에서 발행일 확인 불가 기사 제외(fail-closed) | `true` |
+| `freshness_drop_unverified` | 발행일 확인 불가 기사 제외(fail-closed) — 분류 전(원문 복원된 기사)·최종(전체) | `true` |
 | `history_dedupe_days` | 최근 N일 발송본에 실린 URL 재수록 금지(0이면 끔) | 7 |
 | `candidate_limits` | 1차 중복 제거 후 카테고리별 후보 상한 | 특검25/국방60/법조60/판결25/일정15 |
 | `dedupe_threshold` | 제목 편집거리 유사도 임계값(rapidfuzz, 0~100) | 82 |
@@ -282,7 +282,7 @@ GitHub Actions (cron 05:07 KST 1회)
 | **조간 1면 톱의 정확도·출처 의존(2026-12-14)** | 네이버 신문보기 A1면 목록의 첫 기사를 톱으로 간주하므로, 언론사가 넘긴 목록 순서가 실제 지면 배치와 다르면 톱이 아닌 1면 기사가 실릴 수 있음(매일경제는 자사 사이트 목록과 첫 기사가 자주 다름 — 대조 결과 §3.5.1). 네이버가 페이지 구조를 바꾸면 두 파서 모두 실패해 "확인 못 함"으로 표기되며 뉴스레터 생성은 계속됨 — 로그 `1면 톱 수집: N/10`으로 확인. 휴간일(신정·설·추석 연휴 등)은 지면 목록이 없어 전체 "확인 못 함" 한 줄로 표기 |
 | 사설 저장소일 경우 | Actions 무료 2,000분/월 한도 내 운영 가능하나 대기시간 포함 시 빠듯 → **공개 저장소 권장** |
 | RSS `pubDate` 누락/부정확 | 발행일 확인 불가 기사는 수집 단계에서 엄격 배제. `pubDate`가 부정확한 경우는 §3.6 신선도 이중 검증으로 보완 |
-| **Google `pubDate` 재색인 오염 + 발행일 추출 실패의 fail-open(2026-12-18 발견)** | JTBC `/video/` 페이지는 `article:published_time` 없이 `uploadDate`(JSON-LD, 230KB 지점)만 있어 150KB 탐색 상한·패턴 누락으로 `page_published=None` → URL에도 날짜 없음 → "둘 다 없으면 통과" 규칙으로 5월 기사가 발송됨. **대응**: §3.2 패턴 확장·탐색 상한 1MB, §3.6 분류 전 재검증·최종 fail-closed·기발송 URL 차단. 잔여 위험: 발행일 표기가 전혀 없는 소규모 매체 기사는 정상 기사라도 제외됨(`freshness_drop_unverified: false`로 이전 동작 복귀 가능), 1차 중복 제거 클러스터 대표가 과거 기사로 빠지면 같은 클러스터의 최신 기사도 함께 빠짐 |
+| **Google `pubDate` 재색인 오염 + 발행일 추출 실패의 fail-open(2026-12-18 발견)** | JTBC `/video/` 페이지는 `article:published_time` 없이 `uploadDate`(JSON-LD, 230KB 지점)만 있어 150KB 탐색 상한·패턴 누락으로 `page_published=None` → URL에도 날짜 없음 → "둘 다 없으면 통과" 규칙으로 5월 기사가 발송됨. **대응**: §3.2 패턴 확장·탐색 상한 1MB, §3.6 분류 전 재검증·최종 fail-closed·기발송 URL 차단. 발행일 표기가 전혀 없는 소규모 매체 기사는 정상 기사라도 분류 전에 제외(의도된 동작, `freshness_drop_unverified: false`로 이전 동작 복귀 가능). 잔여 위험:, 1차 중복 제거 클러스터 대표가 과거 기사로 빠지면 같은 클러스터의 최신 기사도 함께 빠짐 |
 | **URL에 발행일이 없는 언론사(네이버 등)** | 이전 버전은 URL 임베디드 날짜에만 의존해 이 경우 신선도 재검증이 무력화됐음 → 원문 페이지 메타태그 기반 실제 발행 시각(`page_published`)을 최우선 신호로 추가해 해결 |
 | **본문 전체 수집에 따른 비용 증가** | 2단계(Gemini)·3단계(Claude) 모두 본문 발췌를 사용하면서 Claude 입력 토큰이 크게 증가한 사례 실측(후보 133건, `CONTENT_EXCERPT_CHARS`=1200자 기준 입력 ~13만 토큰, 실행당 ~$0.3). `CONTENT_EXCERPT_CHARS`를 500자로 낮춰 비용을 예산 범위로 재조정 — 늘릴수록 판단 품질↑·비용↑ 트레이드오프이므로 필요 시 재조정 |
 | **sonnet-5 / 최신 Claude 모델 thinking 정책 변경 대응** | sonnet-5 계열은 thinking이 기본 활성화라 비활성화하지 않으면 `max_tokens`를 소진해 빈 응답(StopIteration)으로 실패할 수 있음. 최신 모델(sonnet-5-5 등)에서는 `thinking: {"type": "disabled"}` 대신 `thinking: {"type": "between_tools"}`를 요구(400 Bad Request)하므로, `classify.py`에서 `between_tools` → `disabled` → 파라미터 제외 순으로 유연한 순차 폴백 구조를 적용해 버전 간 호환성 확보 |
