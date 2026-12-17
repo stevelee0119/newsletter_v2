@@ -1,6 +1,6 @@
 requests>=2.31,<3
 PyYAML>=6.0,<7
-rapidfuzz>=3.0,<4
+rapidfuzz>=3.0,<5
 anthropic>=2.17,<3
 googlenewsdecoder>=0.2.2,<0.3
 selectolax>=1.0.2,<2
