@@ -36,7 +36,7 @@
 | 분류·최종 중복판단 | Gemini API `gemini-4-neon`, 사고 수준 `MEDIUM`(2026-12-12 실측 후 Claude Sonnet에서 전환). 실패 시 같은 모델로 재시도만 하고 다른 모델로 대체하지 않음 |
 | 콘텐츠 기반 중복·과거 기사 판단 | Gemini API (`gemini-4-hydrogen`, 2026-12-12 flash에서 전환. `GEMINI_API_KEY` 미설정 시 이 단계만 건너뜀) |
 | 뉴스 소스 | 구글 뉴스 RSS (한국판, API 키 불필요) |
-| 기사 시효 | 발송 시각 기준 **24시간 이내 작성** 기사만 포함, 원문 페이지 실제 발행 시각으로 2차 재검증 |
+| 기사 시효 | 발송 시각 기준 **24시간 이내 작성** 기사만 포함, 원문 페이지 실제 발행 시각으로 재검증(분류 전·최종 2회), 최종 단계에서 발행일 확인 불가 기사는 제외(fail-closed), 최근 7일 발송본에 실린 URL은 재수록 금지 |
 | 아카이브 | 저장소 `newsletters/YYYY-MM-DD.md` 커밋 |
 
 ---
@@ -60,7 +60,11 @@
 - 구글 뉴스 리다이렉트 링크를 언론사 원문 링크로 복원(순수 Python 자체 디코더 `_decode_google_news_standalone` 1차 → `googlenewsdecoder` 2차 → HTTP redirect 추적 3차, `news.google.com` 요청은 공유 세마포어·최소 간격·`429` 공유 쿨다운 및 최대 4회 지수 백오프 적용)
 - 1차 병렬 복원 후에도 일시적 `429` 등으로 미복원 기사가 남으면 3초 쿨다운 후 저속(`workers=2`)으로 2차 재시도하며, 분류(`classify`) 완료 후 최종 선정된 기사에 미복원 링크가 남아 있으면(`generate()`) 신선도 재검증 직전에 한 번 더 복원을 재시도한다
 - 원문 페이지를 1회 요청(timeout 12초)해서:
-  - **실제 발행 시각**: `article:published_time` 등 메타태그를 정규식으로 추출 → `page_published`
+  - **실제 발행 시각**: 페이지 앞 1MB를 우선순위 순 정규식으로 탐색 → `page_published`(시각) 또는 `page_published_date`(날짜만)
+    1. 메타·JSON: `article:published_time` → `itemprop=datePublished` → `<meta name=published_date|publish-date|pubdate>` → JSON `datePublished` → `uploadDate`(영상 기사, schema.org VideoObject) → JTBC `articlePublicationDate`·`articleInputDate`. JSON 키는 `\"`·`\\\"` 이스케이프(Next.js RSC)도 허용
+    2. 시각이 없는 날짜만 값(예: JTBC `published_date=2026-12-12`)은 자정으로 해석하지 않고 보류 → 본문 상단 `입력/등록/승인 YYYY.MM.DD HH:MM` 표기(라벨·날짜 사이 HTML 태그 허용, KST)를 먼저 시도 → 그래도 없으면 보류한 날짜를 `page_published_date`로
+    3. htmldate 같은 추정형 도구는 쓰지 않음(실측에서 메타 없는 전파신문 12-16 기사를 12-01로 오판)
+    - charset 헤더가 `iso-8859-1`인 EUC-KR 페이지는 `apparent_encoding`으로 재해석(한글 표기·본문 깨짐 방지)
   - **본문 전체**: `trafilatura.extract()`로 광고·네비게이션을 제거한 순수 본문 추출 → `full_text`
 - 개별 기사 단위로 실패해도 예외를 전파하지 않고 해당 필드만 `None`으로 남김(폴백은 각 소비 단계 책임)
 - 병렬 처리(ThreadPoolExecutor, 8 workers; `news.google.com` 동시 호출은 최대 4개로 제한하고 원문 언론사 페이지 추출은 8개 병렬 실행)
@@ -123,12 +127,20 @@
 - 시험: `python -m src.main frontpage` — 1면 섹션만 수집해 표준출력에 찍고, 파일 생성·커밋·발송은 하지 않는다
 - 한계: '첫 기사 = 톱'은 네이버 목록 순서(언론사 제공) 기준이며 지면 배치를 직접 확인한 것은 아니다. 대조 결과 동아일보는 12-14 하루 자사 PDF 지면 목록과 첫 기사가 같았고, 매일경제는 12-07~14 발행일 7일 중 4일 자사 '오늘의 매경' 목록과 첫 기사가 달랐다(§6)
 
-### 3.6 신선도 이중 검증 (`filter_resolved_freshness`)
-Google News의 `pubDate`는 원문 재크롤링/업데이트 시점으로 갱신되어 실제 최초 발행일보다 최신으로 표시되는 경우가 있다. 분류 완료 후 최종 선정된 기사에 대해 다음 순서로 재검증한다:
+### 3.6 신선도 재검증 (`filter_resolved_freshness`) · 기발송 차단 (`filter_previously_sent`)
+Google News의 `pubDate`는 원문 재크롤링 시점으로 갱신되어 실제 발행일보다 최신으로 표시되는 경우가 있다(2026-12-18: 2026-05-06 JTBC 영상 기사의 `pubDate`가 `2026-12-17 11:08 GMT`로 내려와 유입. 12월 JTBC `/video/` 링크 19건 중 12건이 24시간 초과 기사였고 3건은 이틀 연속 수록). 기준 시각은 파이프라인 시작 시각(`now`), 컷오프는 `now - lookback_hours`.
 
-1. **`page_published`(원문 페이지 메타태그, 시간 단위 정밀도)**가 있으면 최우선 사용 — `lookback_hours` 기준 엄격 컷오프(여유 없음). 네이버 뉴스처럼 URL에 날짜가 없는 언론사에도 적용 가능해, 이전 버전에서 있었던 "URL에 날짜가 없으면 신선도 재검증을 건너뛰는" 구멍을 메움
-2. 없으면 **URL에 새겨진 발행일**(국내 언론사 URL 관례, `YYYYMMDD` 패턴, 날짜 단위 정밀도라 하루 여유를 둠)로 보조 판단
-3. 둘 다 못 구하면(추출 실패) 통과시킨다 — 수집 단계에서 이미 Google `pubDate` 기준 24시간 이내로 필터링된 상태이므로
+판정 순서:
+1. **`page_published`(시각)** — 컷오프 이전이면 제외(여유 없음)
+2. **`page_published_date`(원문의 날짜만 있는 값)** — 컷오프가 속한 KST 날짜보다 앞이면 제외
+3. **URL 발행일**(`YYYYMMDD`·`YYYY-MM-DD`·`YYYY/MM/DD`, 앞이 숫자가 아닐 것, 오늘 기준 400일 이내만 인정해 숫자 ID 오인 방지) — 위 날짜에서 **하루 더 여유**. URL 날짜는 원문 최초 등록일이라 실제 게재보다 앞설 수 있기 때문(실측: 아시아경제 URL 12-08 → 입력 12-09 07:53, 연합뉴스 `AKR20261209…` → 게재 12-17)
+4. 셋 다 없으면 **미확인** — `drop_unverified=True`면 제외(fail-closed), 아니면 유지
+
+적용 시점(`generate()`):
+- **분류 전(resolve_links 직후)**: `filter_previously_sent`(최근 `history_dedupe_days`일 발송본, 당일 파일 제외 — 강제 재생성 대비)로 이미 실린 URL을 빼고(스킴·`www.`/`m.`·`/amp` 경로·끝 슬래시 정규화), `filter_resolved_freshness(drop_unverified=False)`로 **과거로 확인된** 기사만 뺀다 — 과거 기사가 LLM 분류의 섹션 정원을 차지하지 못하게 함. 미확인 기사는 최종 링크 복원 재시도 기회를 위해 남김
+- **최종(분류·미복원 링크 재시도 후)**: `drop_unverified=freshness_drop_unverified`(기본 `true`)로 재판정
+- 2026-12-10~18 발송본 307건 재판정 실측: 24시간 초과로 확인돼 빠지는 기사 7건(모두 JTBC `/video/`, 5월 기사 포함), 미확인 제외 7건(구글 링크 미복원 2, 홈페이지·게시판·법무법인 홍보 페이지 등 4, 날짜 표기 없는 소규모 매체 1)
+- 보조: 2단계(Gemini)·3단계 분류 LLM 입력에 오늘 날짜(KST)와 기사별 `published`(원문 발행 시점)를 넣어, 발행일이 오늘·전날보다 앞이면 과거 기사로 빼도록 프롬프트에 명시
 
 ### 3.7 발송 (Deliverer) — `src/deliver.py`
 - **텔레그램 (유일 채널)**: 봇 API로 **전문(full text)** 발송 (4,000자 상한 기준 완결된 기사 항목·섹션 경계 단위로 분할해 제목-URL 분리나 빈 섹션 헤더 고립을 방지하고, 다중 청크 전송 시 청크 간 0.5초 간격 유지 및 청크별 지수 백오프 재시도 적용)
@@ -163,9 +175,10 @@ GitHub Actions (cron 05:07 KST 1회)
  ├─ 1. collect       : Google News RSS × 52 키워드 (병렬, 24시간 이내 작성분만) ──> 원시 기사 목록
  ├─ 2. dedupe        : 로컬 유사도 클러스터링(rapidfuzz+특이단어) ──> 후보 ≤185건
  ├─ 3. resolve_links : 후보 전체의 원문 링크·본문 전체·실제 발행 시각 복원(병렬)
+ ├─ 3b. pre-filter    : 기발송 URL 제외 + 과거로 확인된 기사 제외(미확인은 유지)
  ├─ 4. gemini dedupe : (선택) 본문 기반 중복 묶기 + 과거 기사 판단
  ├─ 5. classify      : Gemini 4 Neon 1회 호출 (분류+중복/과거기사 최종확인+정렬+daily_summary, JSON 강제, 일시 오류 재시도·대체 없음)
- ├─ 6. freshness     : 최종 선정 기사의 실제 발행 시각 2차 재검증
+ ├─ 6. freshness     : 최종 선정 기사 발행 시각 재검증(발행일 확인 불가 기사 제외)
  ├─ 6b. frontpage    : 네이버 신문보기에서 10개 조간 A1면 첫 기사(실패해도 본 흐름 계속)
  ├─ 7. format        : 뉴스레터 조판(6️⃣ 1면 톱 포함) ──> newsletters/YYYY-MM-DD.md 커밋
  └─ 8. deliver       : 생성 완료 즉시(대기 없음) 텔레그램(전문)
@@ -217,6 +230,8 @@ GitHub Actions (cron 05:07 KST 1회)
 | `classify_max_tokens` | 분류 출력 한도(사고 토큰 포함) | 8000 |
 | `gemini_model` | 2단계 콘텐츠 필터에 사용할 Gemini 모델 (config 현재값 `gemini-4-hydrogen`, 키 미지정 시 코드 기본값) | `gemini-4-hydrogen` |
 | `lookback_hours` | 수집 시효(시간) | 24 |
+| `freshness_drop_unverified` | 최종 재검증에서 발행일 확인 불가 기사 제외(fail-closed) | `true` |
+| `history_dedupe_days` | 최근 N일 발송본에 실린 URL 재수록 금지(0이면 끔) | 7 |
 | `candidate_limits` | 1차 중복 제거 후 카테고리별 후보 상한 | 특검25/국방60/법조60/판결25/일정15 |
 | `dedupe_threshold` | 제목 편집거리 유사도 임계값(rapidfuzz, 0~100) | 82 |
 | `dedupe_overlap_threshold` / `dedupe_min_shared_tokens` | 핵심어 겹침 비율 보조 판단 | 40 / 2 |
@@ -267,12 +282,13 @@ GitHub Actions (cron 05:07 KST 1회)
 | **조간 1면 톱의 정확도·출처 의존(2026-12-14)** | 네이버 신문보기 A1면 목록의 첫 기사를 톱으로 간주하므로, 언론사가 넘긴 목록 순서가 실제 지면 배치와 다르면 톱이 아닌 1면 기사가 실릴 수 있음(매일경제는 자사 사이트 목록과 첫 기사가 자주 다름 — 대조 결과 §3.5.1). 네이버가 페이지 구조를 바꾸면 두 파서 모두 실패해 "확인 못 함"으로 표기되며 뉴스레터 생성은 계속됨 — 로그 `1면 톱 수집: N/10`으로 확인. 휴간일(신정·설·추석 연휴 등)은 지면 목록이 없어 전체 "확인 못 함" 한 줄로 표기 |
 | 사설 저장소일 경우 | Actions 무료 2,000분/월 한도 내 운영 가능하나 대기시간 포함 시 빠듯 → **공개 저장소 권장** |
 | RSS `pubDate` 누락/부정확 | 발행일 확인 불가 기사는 수집 단계에서 엄격 배제. `pubDate`가 부정확한 경우는 §3.6 신선도 이중 검증으로 보완 |
+| **Google `pubDate` 재색인 오염 + 발행일 추출 실패의 fail-open(2026-12-18 발견)** | JTBC `/video/` 페이지는 `article:published_time` 없이 `uploadDate`(JSON-LD, 230KB 지점)만 있어 150KB 탐색 상한·패턴 누락으로 `page_published=None` → URL에도 날짜 없음 → "둘 다 없으면 통과" 규칙으로 5월 기사가 발송됨. **대응**: §3.2 패턴 확장·탐색 상한 1MB, §3.6 분류 전 재검증·최종 fail-closed·기발송 URL 차단. 잔여 위험: 발행일 표기가 전혀 없는 소규모 매체 기사는 정상 기사라도 제외됨(`freshness_drop_unverified: false`로 이전 동작 복귀 가능), 1차 중복 제거 클러스터 대표가 과거 기사로 빠지면 같은 클러스터의 최신 기사도 함께 빠짐 |
 | **URL에 발행일이 없는 언론사(네이버 등)** | 이전 버전은 URL 임베디드 날짜에만 의존해 이 경우 신선도 재검증이 무력화됐음 → 원문 페이지 메타태그 기반 실제 발행 시각(`page_published`)을 최우선 신호로 추가해 해결 |
 | **본문 전체 수집에 따른 비용 증가** | 2단계(Gemini)·3단계(Claude) 모두 본문 발췌를 사용하면서 Claude 입력 토큰이 크게 증가한 사례 실측(후보 133건, `CONTENT_EXCERPT_CHARS`=1200자 기준 입력 ~13만 토큰, 실행당 ~$0.3). `CONTENT_EXCERPT_CHARS`를 500자로 낮춰 비용을 예산 범위로 재조정 — 늘릴수록 판단 품질↑·비용↑ 트레이드오프이므로 필요 시 재조정 |
 | **sonnet-5 / 최신 Claude 모델 thinking 정책 변경 대응** | sonnet-5 계열은 thinking이 기본 활성화라 비활성화하지 않으면 `max_tokens`를 소진해 빈 응답(StopIteration)으로 실패할 수 있음. 최신 모델(sonnet-5-5 등)에서는 `thinking: {"type": "disabled"}` 대신 `thinking: {"type": "between_tools"}`를 요구(400 Bad Request)하므로, `classify.py`에서 `between_tools` → `disabled` → 파라미터 제외 순으로 유연한 순차 폴백 구조를 적용해 버전 간 호환성 확보 |
 | **Gemini 무료 할당량 0 문제** | 일부 Google Cloud 프로젝트/계정에서 새 프로젝트로 키를 재발급해도 `quota_limit_value: 0`이 지속되는 사례 확인(결제 계정 연결·1시간 경과 후에도 미해결, 최종적으로 키를 재발급하자 해소) → 코드는 이 경우도 그레이스풀 스킵으로 처리하므로 나머지 파이프라인엔 영향 없음. 해결은 SETUP.md 참조 |
 | **Gemini 모델 버전 노후화(404)** | 신규 발급 키/프로젝트에서는 구버전 모델이 "no longer available to new users"로 404를 반환하는 사례 확인(`gemini-2.5-flash` → `gemini-3.5-flash`로 대응) → `gemini_model` config 값을 계정에서 실제 사용 가능한 모델로 주기적으로 갱신 필요, 확인 안 되면 이 역시 그레이스풀 스킵 |
-| **원문 페이지 접근 실패(봇 차단 등)** | `resolve_links`가 개별 기사 단위로 실패해도 예외 전파 없이 `full_text`/`page_published`를 `None`으로 남기고 계속 진행 — 해당 기사는 RSS 요약(description) 및 Google `pubDate` 기준으로만 판단됨(신뢰도 하락은 감내) |
+| **원문 페이지 접근 실패(봇 차단 등)** | `resolve_links`가 개별 기사 단위로 실패해도 예외 전파 없이 `full_text`/`page_published`를 `None`으로 남기고 계속 진행 — 본문은 RSS 요약(description)으로 대체되고, 발행일은 URL 날짜가 없으면 최종 재검증에서 미확인으로 제외됨(`freshness_drop_unverified`) |
 | **텔레그램 2번째 청크 `ConnectionResetError` 및 분할 경계 누락(2026-12-05·12-10 발견)** | 전문이 4,000자를 넘어 2개 청크로 분할 발송될 때 (1) 첫 청크 전송 직후 연속 호출된 두 번째 `requests.post`에서 `ConnectionResetError(104, 'Connection reset by peer')`가 간헐적으로 발생해 재시도 없이 루프가 중단되면서 뒷부분(12/10은 5번 일정 섹션 본문 전체)만 누락되었고, (2) 단순 줄바꿈(`\n`) 기준 분할이라 섹션 제목만 1번 청크 말미에 고립되거나 기사 제목과 URL 줄이 1·2번 청크로 찢어지는 현상(12/02·03·05)이 함께 확인됨. **대응**: (1) `src/deliver.py`에 `_request_with_retry`(일시적 연결·타임아웃 오류 및 HTTP `429`/`5xx` 발생 시 `Connection: close`로 새 연결을 열어 최대 4회 지수 백오프 재시도)를 도입해 청크별 개별 재시도 및 텔레그램 API 호출에 적용, (2) 다중 청크 간 0.5초 간격 유지 및 `_split_text`가 완결된 기사(URL 줄/단일 불릿) 뒤·섹션 경계에서만 분할하도록 개선, (3) `workflow_dispatch`에서 재생성 없이 기존 당일 아카이브로 텔레그램 재발송할 수 있게 보강(현재 `resend` 입력) |
 | **공용 러너 IP의 `news.google.com` `HTTP 429` 속도 제한으로 인한 키워드·링크 복원 일부 누락(2026-12-02·12-10 발견)** | GitHub Actions 공용 러너 IP에서 83개 키워드 RSS 병렬 수집(`workers=8`) 직후 후보 ~140건의 구글 뉴스 링크 복원(`workers=12`, 기사당 2회 이상 연속 호출)이 백오프 없이 몰리면서 간헐적으로 일부 키워드 수집과 링크 복원이 `429 Too Many Requests`로 실패해 긴 `news.google.com/rss/articles/...` 링크가 본문에 그대로 노출됨. **대응**: (1) `src/collect.py`에 `news.google.com` 전용 `_google_news_request`(공유 세마포어 동시성 4·요청 간 최소 0.1초 간격·한 스레드 `429` 감지 시 전체 워커 공유 쿨다운 및 최대 4회 지수 백오프 재시도)를 도입, (2) `collect_all`과 `resolve_links` 모두 1차 실패분에 대해 3초 쿨다운 후 저속(`workers=2`) 2차 재시도 패스를 추가, (3) Gemini·Claude 호출(~30~50초 자연 쿨다운) 직후 최종 선정 기사에 미복원 링크가 남아 있으면 `generate()`에서 마지막으로 한 번 더 복원 재시도 |
 
