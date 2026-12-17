@@ -40,14 +40,33 @@ _google_next_allowed = 0.0
 KST = timezone(timedelta(hours=9))
 RSS_BASE = "https://news.google.com/rss/search"
 HEADERS = {"User-Agent": "Mozilla/5.0 (newsletter-bot)"}
-_URL_DATE_RE = re.compile(r"(20\d{6})")
+# 기사 URL에 새겨진 발행일: 20261217 / 2026-12-17 / 2026/12/17 (앞이 숫자가 아닐 것 — 숫자 ID 오인 방지)
+_URL_DATE_RE = re.compile(r"(?<!\d)(20\d{2})([/-]?)(\d{2})\2(\d{2})")
+# 원문 발행 시각 패턴 — 우선순위 순. JSON 값은 Next.js RSC처럼 따옴표가 \" · \\\" 로 이스케이프된 경우도 허용.
+_Q = r'\\*"'
 _META_DATE_PATTERNS = [
     re.compile(r'property=["\']article:published_time["\'][^>]*content=["\']([^"\']+)["\']', re.I),
     re.compile(r'content=["\']([^"\']+)["\'][^>]*property=["\']article:published_time["\']', re.I),
     re.compile(r'itemprop=["\']datePublished["\'][^>]*content=["\']([^"\']+)["\']', re.I),
-    re.compile(r'name=["\']publish(?:ed)?-?date["\'][^>]*content=["\']([^"\']+)["\']', re.I),
-    re.compile(r'"datePublished"\s*:\s*"([^"]+)"'),
+    re.compile(r'name=["\'](?:publish(?:ed)?[-_]?date|pubdate)["\'][^>]*content=["\']([^"\']+)["\']', re.I),
+    re.compile(_Q + r'datePublished' + _Q + r'\s*:\s*' + _Q + r'([^"\\]+)'),
+    # 영상 기사(schema.org VideoObject) — JTBC /video/ 등은 datePublished 없이 uploadDate만 둔다
+    re.compile(_Q + r'uploadDate' + _Q + r'\s*:\s*' + _Q + r'([^"\\]+)'),
+    # JTBC 자체 필드(최초 게재/입력 시각)
+    re.compile(_Q + r'articlePublicationDate' + _Q + r'\s*:\s*' + _Q + r'([^"\\]+)'),
+    re.compile(_Q + r'articleInputDate' + _Q + r'\s*:\s*' + _Q + r'([^"\\]+)'),
 ]
+# 최후 순위: 메타태그 없는 소규모 언론사 CMS의 본문 상단 표기("입력 2026.12.16 08:21" 등)
+_BYLINE_DATE_RE = re.compile(
+    r"(?:입력|등록|승인|게재|기사입력|발행)\s*(?:일시|시간)?(?:\s|<[^>]{0,60}>)*[:：]?(?:\s|<[^>]{0,60}>)*"
+    r"(20\d{2})[.\-/]\s?(\d{1,2})[.\-/]\s?(\d{1,2})\.?\s*(?:\([^)]{1,3}\)\s*)?(\d{1,2}):(\d{2})"
+)
+_DATE_ONLY_RE = re.compile(r"^\s*\d{4}-\d{2}-\d{2}\s*$")
+# 발행 시각 탐색 범위 상한(문자). JTBC 등 Next.js 페이지는 메타·JSON-LD가 220KB 뒤에 있어
+# 예전 150KB 상한으로는 못 찾았다(2026-12-18 5월 기사 유입 원인).
+_PAGE_SCAN_LIMIT = 1_000_000
+# URL 날짜로 인정하는 범위(이보다 오래되거나 미래면 숫자 ID를 날짜로 오인한 것으로 본다)
+_URL_DATE_MAX_AGE_DAYS = 400
 
 
 def _wait_google_slot() -> None:
@@ -144,18 +163,23 @@ def _parse_pubdate(text: str | None) -> datetime | None:
         return None
 
 
-def _url_published_date(url: str):
-    """기사 URL에 포함된 발행일(YYYYMMDD, 국내 언론사 URL 관례)을 추출.
+def _url_published_date(url: str, today=None):
+    """기사 URL에 포함된 발행일(YYYYMMDD·YYYY-MM-DD·YYYY/MM/DD, 국내 언론사 URL 관례)을 추출.
 
     구글 뉴스의 pubDate는 원문 재크롤링/업데이트 시점으로 갱신되는 경우가 있어
     실제 최초 발행일보다 최신으로 표시될 수 있다. URL에 새겨진 발행일은 대부분
-    바뀌지 않으므로 pubDate 신뢰도를 보강하는 2차 신호로 사용한다.
+    바뀌지 않으므로 pubDate 신뢰도를 보강하는 2차 신호로 사용한다(날짜 단위 정밀도).
+    오늘 기준 _URL_DATE_MAX_AGE_DAYS일보다 오래됐거나 내일 이후인 값은 숫자 ID를
+    날짜로 오인한 것으로 보고 무시한다(예: 서울경제 기사 ID 20121105).
     """
+    today = today or datetime.now(KST).date()
     for match in _URL_DATE_RE.finditer(url):
         try:
-            return datetime.strptime(match.group(1), "%Y%m%d").date()
+            d = datetime(int(match.group(1)), int(match.group(3)), int(match.group(4))).date()
         except ValueError:
             continue
+        if today - timedelta(days=_URL_DATE_MAX_AGE_DAYS) <= d <= today + timedelta(days=1):
+            return d
     return None
 
 
@@ -166,30 +190,61 @@ def _parse_iso(text: str) -> datetime | None:
         return None
 
 
-def _fetch_page_info(url: str) -> tuple[datetime | None, str | None]:
-    """기사 원문 페이지를 1회 요청해 (실제 발행 시각, 본문 전체 텍스트)를 추출.
+def _extract_published(html: str, url: str):
+    """원문 HTML에서 (발행 시각 datetime 또는 None, 발행일 date 또는 None)을 추출.
 
-    발행 시각: 메타태그(article:published_time 등)에서 정규식으로 추출한다.
-    URL에 날짜가 새겨져 있지 않은 언론사(네이버 뉴스 등 아이디 기반 URL 포함)
-    에도 적용 가능한, 더 신뢰도 높은 신선도 신호다.
+    1순위: 메타태그·JSON(_META_DATE_PATTERNS, 우선순위 순) 중 시각까지 있는 값.
+    2순위: 본문 상단 "입력 YYYY.MM.DD HH:MM" 표기(_BYLINE_DATE_RE, KST로 해석).
+    3순위: 위 패턴에서 날짜만 있는 값(예: JTBC <meta name="published_date" content="2026-12-12">) —
+    자정으로 해석하면 정상 기사가 과탈락하므로 date로 돌려주고 날짜 단위로 비교한다.
+    htmldate 같은 추정형 도구는 쓰지 않는다: 실측에서 메타 없는 페이지의 날짜를 틀리게 골라
+    (전파신문 12-16 기사를 12-01로) fail-closed 판정과 결합하면 과탈락을 낳았다.
+    """
+    head = html[:_PAGE_SCAN_LIMIT]
+    date_only = None
+    for pat in _META_DATE_PATTERNS:
+        for m in pat.finditer(head):
+            value = m.group(1)
+            if _DATE_ONLY_RE.match(value):
+                if date_only is None:
+                    try:
+                        date_only = datetime.strptime(value.strip(), "%Y-%m-%d").date()
+                    except ValueError:
+                        pass
+                continue
+            dt = _parse_iso(value)
+            if dt:
+                return (dt if dt.tzinfo else dt.replace(tzinfo=KST)), None
+            break  # 파싱 불가 값 — 다음 패턴으로
+    m = _BYLINE_DATE_RE.search(head)
+    if m:
+        try:
+            y, mo, d, hh, mm = (int(x) for x in m.groups())
+            return datetime(y, mo, d, hh, mm, tzinfo=KST), None
+        except ValueError:
+            pass
+    return None, date_only
+
+
+def _fetch_page_info(url: str) -> tuple[datetime | None, str | None, object]:
+    """기사 원문 페이지를 1회 요청해 (발행 시각, 본문 전체 텍스트, 발행일)을 추출.
+
+    발행 시각/발행일: _extract_published 참고. URL에 날짜가 새겨져 있지 않은
+    언론사(JTBC·네이버 뉴스 등 아이디 기반 URL)에도 적용 가능한 신선도 신호다.
     본문: trafilatura로 광고/네비게이션 등을 제거한 본문만 추출한다(중복·과거
-    기사 판단을 제목만으로는 놓치는 경우를 보완하기 위해 Claude/Gemini에 전달).
-    둘 다 베스트 에포트이며 실패해도 예외를 전파하지 않고 None을 반환한다.
+    기사 판단을 제목만으로는 놓치는 경우를 보완하기 위해 LLM에 전달).
+    모두 베스트 에포트이며 실패해도 예외를 전파하지 않고 None을 반환한다.
     """
     try:
         resp = requests.get(url, headers=HEADERS, timeout=12)
+        # charset 헤더 없는 EUC-KR 페이지가 ISO-8859-1로 해석돼 한글(입력·등록 표기, 본문)이 깨지는 것 방지
+        if (resp.encoding or "").lower() in ("iso-8859-1", "latin-1") and resp.apparent_encoding:
+            resp.encoding = resp.apparent_encoding
         html = resp.text
     except Exception:
-        return None, None
+        return None, None, None
 
-    published = None
-    for pat in _META_DATE_PATTERNS:
-        m = pat.search(html[:150_000])
-        if m:
-            dt = _parse_iso(m.group(1))
-            if dt:
-                published = dt if dt.tzinfo else dt.replace(tzinfo=KST)
-                break
+    published, published_date = _extract_published(html, url)
 
     full_text = None
     try:
@@ -203,7 +258,7 @@ def _fetch_page_info(url: str) -> tuple[datetime | None, str | None]:
     except Exception as e:
         log.debug("본문 추출 실패 (%s): %s", url, e)
 
-    return published, full_text
+    return published, full_text, published_date
 
 
 def _clean_title(title: str, source: str) -> str:
@@ -456,8 +511,9 @@ def resolve_links(articles: list[dict], max_workers: int = _GOOGLE_RESOLVE_WORKE
 
         # 원문 URL 복원 성공 시 실제 발행 시각과 본문 추출 (이미 추출된 경우 생략)
         if "news.google.com" not in article["link"] and "page_published" not in article:
-            published, full_text = _fetch_page_info(article["link"])
+            published, full_text, published_date = _fetch_page_info(article["link"])
             article["page_published"] = published
+            article["page_published_date"] = published_date
             if full_text:
                 article["full_text"] = full_text
 
@@ -485,22 +541,39 @@ def resolve_links(articles: list[dict], max_workers: int = _GOOGLE_RESOLVE_WORKE
         )
 
 
-def filter_resolved_freshness(articles: list[dict], lookback_hours: int) -> list[dict]:
-    """resolve_links() 이후 실제 발행 시각으로 신선도를 재검증(2차 안전망).
+def filter_resolved_freshness(
+    articles: list[dict],
+    lookback_hours: int,
+    *,
+    drop_unverified: bool = False,
+    defer_unresolved: bool = False,
+    now: datetime | None = None,
+) -> list[dict]:
+    """resolve_links() 이후 원문 기준 발행 시점으로 신선도를 재검증.
 
-    구글 뉴스 pubDate는 원문 재크롤링/업데이트 시점으로 갱신되어 실제 최초
-    발행일보다 최신으로 표시되는 경우가 있다. 최종 선정된 소수의 기사만 대상
-    으로, (1) 원문 페이지 메타태그의 실제 발행 시각(page_published, 시간 단위
-    정밀도)을 최우선으로 쓰고, 없으면 (2) URL에 새겨진 발행일(국내 언론사 URL
-    관례, 날짜 단위 정밀도라 하루 여유를 둠)로 보조 판단한다. 둘 다 못 구하면
-    (예: 네이버 뉴스처럼 URL에 날짜가 없고 메타태그 추출도 실패) 통과시킨다 —
-    구글 pubDate 기준으로는 이미 수집 단계에서 24시간 이내로 필터링된 상태다.
+    구글 뉴스 pubDate는 원문 재크롤링 시점으로 갱신되어 실제 발행일보다 최신으로
+    표시되는 경우가 있다(2026-12-18: 2026-05-06 JTBC 영상 기사가 pubDate 12-17로 유입).
+    판정 순서:
+      (1) page_published(원문 메타·JSON 발행 시각) — now-lookback 이전이면 제외.
+      (2) page_published_date(원문의 날짜만 있는 값) — now-lookback이 속한 KST 날짜보다 앞이면 제외.
+      (2') 그것도 없으면 URL 발행일 — 위 날짜에서 하루 더 여유(실제 게재보다 앞설 수 있음).
+      (3) 셋 다 없으면 '미확인' — drop_unverified=True면 제외(fail-closed), 아니면 유지.
+    defer_unresolved=True면 링크가 아직 news.google.com(원문 미복원)인 미확인 기사는
+    원문 매체를 알 수 없으므로 제외를 미루고 유지한다(최종 복원 재시도 후 다시 판정).
+    분류 전 적용(defer_unresolved=True)은 원문은 열렸지만 발행일 표기가 아예 없는 매체
+    기사를 섹션 정원 배정 전에 빼고, 최종 적용은 남은 미확인 기사까지 뺀다.
+    now: 기준 시각(파이프라인 시작 시각). 생략하면 호출 시각.
     """
-    now_utc = datetime.now(timezone.utc)
+    now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     strict_cutoff = now_utc - timedelta(hours=lookback_hours)
-    lenient_cutoff_date = (now_utc - timedelta(hours=lookback_hours)).astimezone(KST).date() - timedelta(days=1)
+    cutoff_date = strict_cutoff.astimezone(KST).date()
+    # URL 날짜는 원문 최초 등록일이라 실제 게재보다 앞설 수 있어(아시아경제 URL 12-08 → 입력 12-09 07:53,
+    # 연합뉴스 AKR20261209… → 게재 12-17) 하루 여유를 둔다. 원문 표기를 못 찾았을 때만 쓰는 최후 신호다.
+    url_cutoff_date = cutoff_date - timedelta(days=1)
+    today = now_utc.astimezone(KST).date()
 
     kept = []
+    deferred = 0
     for a in articles:
         page_dt = a.get("page_published")
         if page_dt is not None:
@@ -514,12 +587,60 @@ def filter_resolved_freshness(articles: list[dict], lookback_hours: int) -> list
             kept.append(a)
             continue
 
-        url_date = _url_published_date(a["link"])
-        if url_date is not None and url_date < lenient_cutoff_date:
+        day, basis, limit = a.get("page_published_date"), "페이지 발행일", cutoff_date
+        if day is None:
+            day, basis, limit = _url_published_date(a["link"], today), "URL 발행일", url_cutoff_date
+        if day is not None:
+            if day < limit:
+                log.warning(
+                    "발행일 재검증에서 제외 (%s, %s): %s=%s, pubDate=%s",
+                    a["title"][:40], a.get("source"), basis, day.isoformat(), a.get("published"),
+                )
+                continue
+            kept.append(a)
+            continue
+
+        if drop_unverified and not (defer_unresolved and "news.google.com" in a["link"]):
             log.warning(
-                "발행일 재검증에서 제외 (%s, %s): URL 발행일=%s, pubDate=%s",
-                a["title"][:40], a.get("source"), url_date.isoformat(), a.get("published"),
+                "발행일 확인 불가로 제외 (%s, %s): %s, pubDate=%s",
+                a["title"][:40], a.get("source"), a["link"][:80], a.get("published"),
             )
+            continue
+        deferred += 1
+        kept.append(a)
+    if deferred:
+        log.info("발행일 확인 불가 %d건 — 이 단계에서는 유지(최종 재검증에서 다시 판정)", deferred)
+    return kept
+
+
+def _normalize_url(url: str) -> str:
+    """같은 기사의 표기 차이(스킴·www/m·amp 경로·끝 슬래시)를 없앤 비교용 키."""
+    p = urllib.parse.urlsplit(url.strip())
+    host = re.sub(r"^(www|m|mobile)\.", "", p.netloc.lower())
+    path = re.sub(r"/amp(?=/)", "", p.path).rstrip("/")
+    return f"{host}{path}" + (f"?{p.query}" if p.query else "")
+
+
+def filter_previously_sent(articles: list[dict], archive_dir, today_name: str, days: int) -> list[dict]:
+    """최근 days일치 발송본(newsletters/*.md, 당일 파일 제외)에 이미 실린 기사 URL을 제외.
+
+    구글 뉴스가 재크롤링한 기사의 pubDate를 갱신하면 같은 기사가 다음 날 다시 수집된다
+    (12월 JTBC 영상 기사 3건이 이틀 연속 발송됨). 신선도 재검증의 보완 장치다.
+    days<=0이면 아무것도 하지 않는다.
+    """
+    if days <= 0 or not articles:
+        return articles
+    from pathlib import Path
+
+    files = sorted(p for p in Path(archive_dir).glob("*.md") if p.name != today_name)[-days:]
+    sent = set()
+    for p in files:
+        for u in re.findall(r"https?://\S+", p.read_text(encoding="utf-8")):
+            sent.add(_normalize_url(u))
+    kept = []
+    for a in articles:
+        if _normalize_url(a["link"]) in sent:
+            log.info("이전 발송본에 이미 실린 기사 제외 (%s, %s)", a["title"][:40], a.get("source"))
             continue
         kept.append(a)
     return kept

@@ -24,7 +24,7 @@ from pathlib import Path
 import yaml
 
 from .classify import classify
-from .collect import collect_all, filter_resolved_freshness, resolve_links
+from .collect import collect_all, filter_previously_sent, filter_resolved_freshness, resolve_links
 from .dedupe import dedupe, gemini_content_dedupe
 from .deliver import deliver
 from .format_newsletter import format_newsletter, frontpage_lines
@@ -69,6 +69,21 @@ def generate(force: bool = False) -> bool:
     candidates = dedupe(articles, config)
     log.info("원문 링크 복원 및 본문 수집 중 (%d건)", len(candidates))
     resolve_links(candidates)
+
+    # 원문 기준 신선도 1차 재검증 + 기발송 기사 제외 — LLM 분류 전에 과거 기사와 발행일 표기가
+    # 아예 없는 매체 기사를 빼서 섹션 정원을 차지하지 못하게 한다. 원문 링크가 아직 복원되지
+    # 않은 기사만 최종 재검증까지 판정을 미룬다(최종 링크 복원 재시도 기회 보장).
+    lookback_hours = config.get("lookback_hours", 24)
+    drop_unverified = bool(config.get("freshness_drop_unverified", True))
+    candidates = filter_previously_sent(
+        candidates, ARCHIVE_DIR, archive.name, int(config.get("history_dedupe_days", 7))
+    )
+    before = len(candidates)
+    candidates = filter_resolved_freshness(
+        candidates, lookback_hours, drop_unverified=drop_unverified, defer_unresolved=True, now=now
+    )
+    if len(candidates) != before:
+        log.info("분류 전 발행일 재검증으로 %d건 제외 (%d -> %d)", before - len(candidates), before, len(candidates))
     candidates = gemini_content_dedupe(candidates, config)
     sections, _daily_summary = classify(candidates, config)  # daily_summary는 현재 발송본에 쓰지 않음
 
@@ -80,10 +95,11 @@ def generate(force: bool = False) -> bool:
         log.info("최종 선정 기사 중 미복원 구글 링크 %d건 — 최종 복원 재시도", len(unresolved_selected))
         resolve_links(unresolved_selected, max_workers=2)
 
-    lookback_hours = config.get("lookback_hours", 24)
     total_before = sum(len(arts) for arts in sections.values())
     for key, arts in sections.items():
-        sections[key] = filter_resolved_freshness(arts, lookback_hours)
+        sections[key] = filter_resolved_freshness(
+            arts, lookback_hours, drop_unverified=drop_unverified, now=now
+        )
     total_after = sum(len(arts) for arts in sections.values())
     if total_after != total_before:
         log.info("발행일 재검증으로 %d건 제외 (%d -> %d)", total_before - total_after, total_before, total_after)

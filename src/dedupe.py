@@ -28,6 +28,7 @@ import math
 import os
 import time
 import re
+from datetime import datetime, timedelta, timezone
 
 from rapidfuzz import fuzz
 
@@ -181,6 +182,15 @@ def _content_excerpt(article: dict) -> str:
     return text[:CONTENT_EXCERPT_CHARS]
 
 
+def _published_hint(a: dict) -> str | None:
+    """LLM 참고용 원문 발행 시점(시각 > 날짜 순, 없으면 None)."""
+    dt = a.get("page_published")
+    if dt is not None:
+        return dt.astimezone(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M")
+    d = a.get("page_published_date")
+    return d.isoformat() if d is not None else None
+
+
 def gemini_content_dedupe(articles: list[dict], config: dict, stats: dict | None = None) -> list[dict]:
     """2단계 필터 — Gemini로 본문 전체를 분석해 (1) 같은 사건 기사 병합, (2) 과거 기사 제외.
 
@@ -205,18 +215,25 @@ def gemini_content_dedupe(articles: list[dict], config: dict, stats: dict | None
         return articles
 
     payload = [
-        {"id": i, "title": a["title"], "content": _content_excerpt(a)}
+        {
+            "id": i,
+            "title": a["title"],
+            "published": _published_hint(a),
+            "content": _content_excerpt(a),
+        }
         for i, a in enumerate(articles)
     ]
+    today = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d")
     prompt = (
-        "다음은 오늘 수집된 국방·법무 뉴스 기사 후보 목록이다(id, 제목, 본문 발췌).\n\n"
+        f"오늘(KST)은 {today}이다. 다음은 오늘 수집된 국방·법무 뉴스 기사 후보 목록이다"
+        "(id, 제목, 원문 발행 시점 published(없으면 null), 본문 발췌).\n\n"
         "[작업 1] 중복 묶기: 제목이 서로 크게 다르더라도 본문 내용상 실제로는 같은 "
         "사건·발표·판결을 다루는 기사들을 찾아 id로 그룹화하라. 단순히 같은 주제 "
         "범주(예: 둘 다 '특검' 관련)라는 이유만으로 묶지 말고, 같은 특정 사건을 "
         "다루는 경우에만 묶는다.\n\n"
         "[작업 2] 과거 기사 판단: 본문 내용상 오늘 새로 발생/발표된 사실이 아니라, "
         "이미 며칠 전에 일어난 사건을 새로운 진전 없이 재정리·재보도하는 기사라면 "
-        "id를 stale_ids에 넣어라. 판단 근거는 본문에 명시된 구체적 날짜·시점 표현"
+        "id를 stale_ids에 넣어라. published가 오늘·전날보다 앞이면 stale_ids에 넣는다. 그 밖의 판단 근거는 본문에 명시된 구체적 날짜·시점 표현"
         "(예: '지난 O일', '앞서 O일')이지, 단순히 배경 설명으로 과거를 언급하는 "
         "것만으로는 과거 기사로 보지 않는다. 오늘 발표된 후속 진전·반응·분석 기사는 "
         "과거 기사가 아니다. 애매하면 stale_ids에 넣지 말고 남겨라(과탈락 방지).\n\n"

@@ -81,6 +81,8 @@
 
 - **키워드/섹션 분량/언론사 순위**: `config.yaml`
 - **수집 시효**: `config.yaml`의 `lookback_hours` (기본 24)
+- **과거 기사 유입 대응**: `freshness_drop_unverified`(기본 `true` — 발행일 표기가 없는 매체 기사는 분류 전부터 제외). 정상 기사가 너무 많이 빠지면 실행 로그의 `발행일 확인 불가로 제외` 줄로 매체를 확인해 `src/collect.py`의 `_META_DATE_PATTERNS`/`_BYLINE_DATE_RE`에 그 매체의 발행일 표기를 추가하거나, 임시로 `false`. 과거 기사가 섞이면 로그의 `발행일 재검증에서 제외` 줄이 없는지 확인 후 해당 원문 페이지의 발행일 표기 형식을 패턴에 추가
+- **재수록 금지 기간**: `history_dedupe_days` (기본 7, 0이면 끔)
 - **실행 시각**: `.github/workflows/newsletter.yml`의 cron
 - **당일분 재발송**: 수동 `Run workflow`에서 `force=false`, `resend=true`로 실행하면 기존 당일 아카이브를 텔레그램으로 다시 보냄
 - **모델**: 3단계 분류는 `config.yaml`의 `classify_provider`(`gemini`)·`gemini_classify_model`(`gemini-4-neon`)·`gemini_classify_thinking_level`(`MEDIUM`), 2단계는 `gemini_model`. Claude로 되돌리려면 `classify_provider: anthropic`(이때 `model`과 `ANTHROPIC_API_KEY` 사용)

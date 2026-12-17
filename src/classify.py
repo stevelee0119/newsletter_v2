@@ -6,10 +6,13 @@ import json
 import logging
 import os
 import time
+from datetime import datetime, timedelta, timezone
 
 import anthropic
 
-from .dedupe import _content_excerpt
+from .dedupe import _content_excerpt, _published_hint
+
+KST = timezone(timedelta(hours=9))
 
 log = logging.getLogger(__name__)
 
@@ -59,7 +62,8 @@ SYSTEM_PROMPT = """당신은 국방·법무 분야 일간 뉴스 브리핑의 �
    판단하라 — 제목만으로 판단이 애매하면 본문의 인물명·사건명·수치가 겹치는지
    확인한다. 남길 기사는 본문이 더 상세하거나 주요 언론사인 쪽을 택한다.
 3. 독자와 무관한 기사(연예, 스포츠, 단순 주가·시황, 광고성, 지역 단신 등)는 탈락시킨다.
-4. 과거 기사 탈락: content(본문 발췌)에 오늘이 아닌 명확한 과거 날짜가 사건
+4. 과거 기사 탈락: published(원문 발행 시점, 있으면)가 오늘(KST)·전날이 아니면 탈락시킨다.
+   published가 없으면 content(본문 발췌)에 오늘이 아닌 명확한 과거 날짜가 사건
    발생 시점으로 명시되어 있고, 그 사건에 대한 새로운 진전·반응·후속 내용
    없이 단순 재정리·재보도라면 탈락시킨다. 단순 배경 설명으로 과거를 언급하는
    기사, 오늘 나온 후속 진전·반응·분석 기사는 탈락 대상이 아니다. 애매하면
@@ -108,6 +112,12 @@ def _assemble(result: dict, candidates: list[dict], limits: dict) -> tuple[dict[
     return sections, daily_summary
 
 
+def _articles_message(candidates: list[dict]) -> str:
+    """LLM 입력 본문 — 오늘 날짜(KST)를 앞에 붙여 '오늘이 아닌 과거' 판단의 기준을 준다."""
+    today = datetime.now(KST).strftime("%Y-%m-%d")
+    return f"오늘(KST): {today}\n기사 목록:\n" + json.dumps(_payload(candidates), ensure_ascii=False)
+
+
 def _payload(candidates: list[dict]) -> list[dict]:
     return [
         {
@@ -115,6 +125,7 @@ def _payload(candidates: list[dict]) -> list[dict]:
             "title": a["title"],
             "source": a["source"],
             "keyword": a["keyword"],
+            "published": _published_hint(a),
             "content": _content_excerpt(a),
         }
         for i, a in enumerate(candidates)
@@ -169,7 +180,7 @@ class _GeminiResponseError(RuntimeError):
 def _gemini_call(client, model: str, level: str, candidates: list[dict], limits: dict):
     response = client.models.generate_content(
         model=model,
-        contents="기사 목록:\n" + json.dumps(_payload(candidates), ensure_ascii=False),
+        contents=_articles_message(candidates),
         config={
             "system_instruction": _system(limits),
             "response_mime_type": "application/json",
@@ -257,7 +268,6 @@ def _classify_claude(
     limits = config.get("section_limits") or {}
     client = anthropic.Anthropic()
 
-    articles_payload = _payload(candidates)
     system = _system(limits)
 
     thinking_mode = str(config.get("classify_thinking") or "off").lower()
@@ -275,7 +285,7 @@ def _classify_claude(
         "messages": [
             {
                 "role": "user",
-                "content": "기사 목록:\n" + json.dumps(articles_payload, ensure_ascii=False),
+                "content": _articles_message(candidates),
             }
         ],
     }

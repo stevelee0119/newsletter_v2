@@ -26,6 +26,14 @@ gemini_model: "gemini-4-hydrogen"
 # 수집 범위 — 발송 시각 기준 이내에 작성된 기사만 포함
 lookback_hours: 24
 
+# 원문 발행일 재검증(2026-12-18 도입): 구글 뉴스 pubDate는 재크롤링 시 갱신되어 과거 기사가
+# 섞일 수 있으므로, 원문 메타·JSON·본문 표기·URL 어디에서도 발행일을 확인 못 한 기사를
+# 제외(fail-closed)한다. 날짜 표기가 아예 없는 매체 기사는 분류 전에 빠진다(원문 링크 미복원
+# 기사만 최종 재검증까지 판정 보류). false로 두면 미확인 기사도 통과(이전 동작).
+freshness_drop_unverified: true
+# 최근 N일치 발송본(newsletters/*.md)에 이미 실린 기사 URL은 다시 싣지 않는다. 0이면 끔.
+history_dedupe_days: 7
+
 # 키워드 (카테고리별)
 keywords:
   special_counsel:
