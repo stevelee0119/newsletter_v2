@@ -56,7 +56,7 @@
 1차(로컬) 중복 제거를 통과한 후보 전체(수십~백여 건)를 대상으로, 이후 단계(Gemini 2단계 필터·3단계 Neon 분류)가 사용할 정보를 준비한다:
 - 구글 뉴스 리다이렉트 링크를 언론사 원문 링크로 복원(순수 Python 자체 디코더 `_decode_google_news_standalone` 1차 → `googlenewsdecoder` 2차 → HTTP redirect 추적 3차, `news.google.com` 요청은 공유 세마포어·최소 간격·`429` 공유 쿨다운 및 최대 4회 지수 백오프 적용)
 - 1차 병렬 복원 후에도 일시적 `429` 등으로 미복원 기사가 남으면 3초 쿨다운 후 저속(`workers=2`)으로 2차 재시도하며, 분류(`classify`) 완료 후 최종 선정된 기사에 미복원 링크가 남아 있으면(`generate()`) 신선도 재검증 직전에 한 번 더 복원을 재시도한다
-- 원문 페이지를 1회 요청(timeout 12초)해서:
+- 원문 페이지를 1회 요청(timeout 12초)해서(네이버 검색으로 들어온 `n.news.naver.com` 링크에서 발행 시각이나 본문을 못 읽으면 언론사 원문 링크 `original_link`로 한 번 더 요청 — 싣는 링크는 네이버 것 유지. 실패한 요청은 호스트·HTTP 상태별로 집계해 `원문 페이지 요청 실패(건수 호스트 상태)` 로그로 남김):
   - **실제 발행 시각**: 페이지 앞 1MB를 우선순위 순 정규식으로 탐색 → `page_published`(시각) 또는 `page_published_date`(날짜만)
     1. 메타·JSON: `article:published_time` → `itemprop=datePublished` → `<meta name=published_date|publish-date|pubdate>` → JSON `datePublished` → `uploadDate`(영상 기사, schema.org VideoObject) → JTBC `articlePublicationDate`·`articleInputDate`. JSON 키는 `\"`·`\\\"` 이스케이프(Next.js RSC)도 허용
     2. 시각이 없는 날짜만 값(예: JTBC `published_date=2026-12-12`)은 자정으로 해석하지 않고 보류 → 본문 상단 `입력/등록/승인 YYYY.MM.DD HH:MM` 표기(라벨·날짜 사이 HTML 태그 허용, KST)를 먼저 시도 → 그래도 없으면 보류한 날짜를 `page_published_date`로
@@ -143,6 +143,7 @@ Google News의 `pubDate`는 원문 재크롤링 시점으로 갱신되어 실제
 판정 순서:
 1. **`page_published`(시각)** — 컷오프 이전이면 제외(여유 없음)
 2. **`page_published_date`(원문의 날짜만 있는 값)** — 컷오프가 속한 KST 날짜보다 앞이면 제외
+2-1. **`naver_published`(네이버 검색 API의 `pubDate`, 네이버가 기사를 받은 시각)** — 네이버로 들어온 기사에서 1·2가 모두 없을 때만, 1과 같은 기준(2026-12-19 추가: GitHub 실행 서버에서 `n.news.naver.com` 페이지를 못 읽어 네이버 기사 144건이 '확인 불가'로 빠져 최종 선정이 27건으로 줄었음)
 3. **URL 발행일**(`YYYYMMDD`·`YYYY-MM-DD`·`YYYY/MM/DD`, 앞이 숫자가 아닐 것, 오늘 기준 400일 이내만 인정해 숫자 ID 오인 방지) — 위 날짜에서 **하루 더 여유**. URL 날짜는 원문 최초 등록일이라 실제 게재보다 앞설 수 있기 때문(실측: 아시아경제 URL 12-08 → 입력 12-09 07:53, 연합뉴스 `AKR20261209…` → 게재 12-17)
 4. 셋 다 없으면 **미확인** — `drop_unverified=True`면 제외(fail-closed), 아니면 유지
 
