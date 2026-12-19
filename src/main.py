@@ -29,6 +29,7 @@ from .dedupe import dedupe, gemini_content_dedupe
 from .deliver import deliver
 from .format_newsletter import format_newsletter, frontpage_lines
 from .frontpage import fetch_frontpages
+from .schedules import fetch_schedules
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("main")
@@ -46,6 +47,19 @@ def _load_config() -> dict:
 
 def _archive_path(now: datetime) -> Path:
     return ARCHIVE_DIR / f"{now.strftime('%Y-%m-%d')}.md"
+
+
+def _recent_titles(today_name: str, days: int) -> list[str]:
+    """최근 days일치 발송본(당일 파일 제외)의 기사 제목 — 3단계 분류의 재보도 판단용(규칙 5)."""
+    if days <= 0 or not ARCHIVE_DIR.exists():
+        return []
+    files = sorted(p for p in ARCHIVE_DIR.glob("*.md") if p.name != today_name)[-days:]
+    titles = []
+    for p in files:
+        for line in p.read_text(encoding="utf-8").splitlines():
+            if line.startswith("• ") and "|" not in line and " : " not in line:  # 1면 톱·일정 줄 제외
+                titles.append(line[2:].strip())
+    return titles
 
 
 def generate(force: bool = False) -> bool:
@@ -85,7 +99,9 @@ def generate(force: bool = False) -> bool:
     if len(candidates) != before:
         log.info("분류 전 발행일 재검증으로 %d건 제외 (%d -> %d)", before - len(candidates), before, len(candidates))
     candidates = gemini_content_dedupe(candidates, config)
-    sections, _daily_summary = classify(candidates, config)  # daily_summary는 현재 발송본에 쓰지 않음
+    recent = _recent_titles(archive.name, int(config.get("history_context_days", 2)))
+    # daily_summary는 현재 발송본에 쓰지 않음
+    sections, _daily_summary = classify(candidates, config, recent_titles=recent)
 
     selected = [a for arts in sections.values() for a in arts]
     log.info("최종 선정: %d건", len(selected))
@@ -110,7 +126,13 @@ def generate(force: bool = False) -> bool:
         log.warning("조간 1면 톱 수집 실패 — 섹션 생략: %s", e)
         frontpages = None
 
-    full_text = format_newsletter(sections, config, now, frontpages)
+    try:
+        schedules = fetch_schedules(config, now)
+    except Exception as e:  # 일정 섹션 실패가 뉴스레터 생성을 막지 않도록
+        log.warning("오늘의 주요 일정 수집 실패 — 고정 링크만 표기: %s", e)
+        schedules = []
+
+    full_text = format_newsletter(sections, config, now, frontpages, schedules)
 
     OUT_DIR.mkdir(exist_ok=True)
     ARCHIVE_DIR.mkdir(exist_ok=True)

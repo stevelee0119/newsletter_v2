@@ -1,4 +1,7 @@
-"""3단계 분류기 — 1회 호출로 섹션 배치 + 의미 중복 제거 + 중요도 정렬 + 요약(Claude 기본, Gemini 선택·Claude 대체)."""
+"""3단계 분류기 — 1회 호출로 섹션 배치 + 의미 중복 제거 + 중요도 정렬 + 요약(Claude 기본, Gemini 선택·Claude 대체).
+
+편집 기준은 변호사 수작업본(2026-12-14~18)을 바탕으로 한다(섹션 정의·선호·탈락 규칙).
+"""
 
 from __future__ import annotations
 
@@ -24,26 +27,30 @@ SECTION_KEYS = [
     "defense_intl_law",
     "law_assembly_gov",
     "law_general",
-    "law_judiciary_agencies",
+    "law_judiciary",
+    "law_investigation",
+    "law_commentary",
     "rulings",
-    "schedules",
 ]
+# 일정(schedules)은 LLM이 고르지 않는다 — schedules.py가 정형 제목으로 직접 찾는다(2026-12-18).
 
 SECTION_DESC = """\
-- special_counsel: 특검(특별검사) 수사·재판·관련 정치권 동향
-- defense_general: 국방부·합참·각군·군 인사·군 사법/법무·병영 등 국방 일반
-- defense_nk_alliance: 북한 동향, 한미동맹, 연합훈련, 주한미군, 주변국 군사 외교
-- defense_industry: 방위사업청, 방산, 무기체계, 미래전·현대전 기술
-- defense_intl_law: 해외 전쟁·분쟁, 국제법, ICC·ICJ 등 국제재판소
-- law_assembly_gov: 국회(본회의·법사위·국방위·운영위 등), 대통령실, 정부 입법·정책
-- law_general: 법무부·법제처·변협·로펌·리걸테크 등 법조계 일반
-- law_judiciary_agencies: 법원·헌재·대검·검찰·경찰청·공수처·공소청·중수청 등 사법·수사기관 조직 동향
-- rulings: 오늘의 주요 판결·결정 (대법원/헌재/하급심의 구체적 판결 내용)
-- schedules: 오늘의 주요 일정 기사 (법조/국회/정치·정부/사회/인사 일정 정리 기사)"""
+- special_counsel: 특검(특별검사) 수사·기소·재판, 내란·계엄 관련 형사재판·수사(내란특검·내란 특별수사본부 포함)와 그에 관한 정치권 공방
+- defense_general: 국방부·합참·각군 정책, 군 인사·청문회, 군 징계·군 사법/법무, 병역·모병·병영, 장병 사건사고
+- defense_nk_alliance: 북한 군사 동향, 한미동맹·연합훈련·주한미군·전작권, 한미·남북 외교안보
+- defense_industry: 방위사업청, 방산 수주·수출·기업, 무기체계 개발(KF-21 등), 드론·무인·AI 등 미래전
+- defense_intl_law: 해외 전쟁·분쟁·휴전(우크라이나·중동 등), 국제법, 유엔·ICC·ICJ, 외국 군 관련 사건
+- law_assembly_gov: 대통령·대통령실·국무회의, 국회 입법·본회의·상임위, 정부 법령·제도 개편, 고위공직자 인사
+- law_general: 법무부 정책(검찰·교정 제외), 변협·변호사·로펌, 국선·법률구조, 리걸테크·법률 AI, 법학 교육
+- law_judiciary: 대법원·법원·법원행정처·헌법재판소의 조직·인사·사건 처리 동향(탄핵심판·위헌 결정 일정 등)
+- law_investigation: 검찰·공소청·중수청·경찰·공수처·국수본 등 수사기관의 수사·기소·조직·인사, 법무부의 검찰 인사·징계
+- law_commentary: 법조 관련 판례 평석·판례 분석·법률 칼럼·기고(법률신문 평석·연재 등)
+- rulings: 법리적으로 의미 있는 대법원·헌재·하급심의 구체적 판결·결정(정치 사건 재판은 special_counsel)"""
 
-SYSTEM_PROMPT = """당신은 국방·법무 분야 일간 뉴스 브리핑의 편집장이다. 대한민국 군 법무 및 법조 종사자가 독자다.
+SYSTEM_PROMPT = """당신은 국방·법무 분야 일간 뉴스 브리핑의 편집장이다. 독자는 대한민국 군 법무관과 법조 종사자다.
+이 브리핑은 20년 경력 변호사가 매일 아침 직접 고르던 기사 목록을 대신한다 — 그 편집 기준을 따르라.
 
-기사 목록(id, 제목, 언론사, 검색 키워드)을 받아 아래 규칙으로 뉴스레터 섹션을 구성하라.
+기사 목록(id, 제목, 언론사, 검색 키워드, coverage(같은 사건을 보도한 매체 수 — 클수록 주요 사건), 원문 발행 시점, 본문 발췌)을 받아 아래 규칙으로 섹션을 구성하라.
 
 [섹션 정의]
 {section_desc}
@@ -53,7 +60,7 @@ SYSTEM_PROMPT = """당신은 국방·법무 분야 일간 뉴스 브리핑의 �
 안전망으로 다시 한번 적용하라.
 
 [규칙]
-1. 각 기사를 가장 적합한 섹션 하나에만 배치하거나 탈락시킨다.
+1. 각 기사를 가장 적합한 섹션 하나에만 배치하거나 탈락시킨다. 정원을 채우려고 약한 기사를 넣지 마라.
 2. 같은 사건·발표를 다룬 기사는 제목이 서로 크게 다르더라도(예: 같은 사건의
    다른 측면─"OOO 조사"와 "OOO 피의자 출석"─을 다룬 제목, 인용구 위주 제목,
    요약 방식 차이 등) 반드시 1건만 남긴다. 검색 키워드(keyword)가 서로 달라
@@ -61,18 +68,29 @@ SYSTEM_PROMPT = """당신은 국방·법무 분야 일간 뉴스 브리핑의 �
    병합한다. content(본문 발췌)까지 반드시 참고해 실제로 같은 사건인지
    판단하라 — 제목만으로 판단이 애매하면 본문의 인물명·사건명·수치가 겹치는지
    확인한다. 남길 기사는 본문이 더 상세하거나 주요 언론사인 쪽을 택한다.
-3. 독자와 무관한 기사(연예, 스포츠, 단순 주가·시황, 광고성, 지역 단신 등)는 탈락시킨다.
+3. 독자와 무관한 기사는 탈락시킨다: 연예·스포츠, 단순 주가·시황, 광고·홍보성, 채용·모집 공고,
+   지역 단신(지역 경찰서 체포·지자체 행사), 해외 일반 사건(국제법·안보와 무관한 외국 법원·범죄),
+   연말 결산·회고·연표형 기사("[2026 결산]" 등), 영상 클립 모음, 북한 선전 매체 전재.
 4. 과거 기사 탈락: published(원문 발행 시점, 있으면)가 오늘(KST)·전날이 아니면 탈락시킨다.
    published가 없으면 content(본문 발췌)에 오늘이 아닌 명확한 과거 날짜가 사건
    발생 시점으로 명시되어 있고, 그 사건에 대한 새로운 진전·반응·후속 내용
    없이 단순 재정리·재보도라면 탈락시킨다. 단순 배경 설명으로 과거를 언급하는
    기사, 오늘 나온 후속 진전·반응·분석 기사는 탈락 대상이 아니다. 애매하면
    탈락시키지 말고 남긴다(과탈락 방지).
-5. 섹션 내 순서는 중요도(정책적 파급력, 독자 관련성) 순으로 정렬한다.
-6. 섹션별 최대 기사 수: {limits}
-7. 판결 기사(rulings)는 구체적 판결·결정 내용이 있는 기사만. 기관 동향은 law_judiciary_agencies로.
-8. 결과는 섹션 키별 기사 id 배열(JSON)과 daily_summary 필드로 출력한다. 존재하지 않는 id를 만들지 마라.
-9. daily_summary: 오늘 전체 기사 중 가장 중요한 흐름을 하나의 자연스러운 한국어 문장으로
+5. 이전 발송본 중복 탈락: 입력의 recently_sent(최근 발송본에 이미 실린 기사 제목)와 같은 사건을
+   다룬 기사는, 새로운 진전(기소·선고·결정·발표·인사 확정 등 상태 변화)이 없으면 탈락시킨다.
+   같은 사건의 다음 단계(예: 어제 '영장 청구' → 오늘 '구속')는 새 진전이므로 남긴다.
+6. 선호(같은 값이면 우선): 단독·특종, 오늘 열리는 선고·회의·청문회를 미리 알리는 기사("오늘 선고",
+   "오늘 첫 회의"), 제도·인사·판결의 법적 쟁점을 짚는 분석·해설·연재 기사(예: 군사 전문기자 연재),
+   전국 단위 주요 일간지·통신사 기사. 같은 사건이면 종합·분석 기사를 속보 단신보다 우선한다.
+7. 섹션 내 순서는 중요도(법적·정책적 파급력, 군 법무·법조 독자 관련성) 순으로 정렬한다.
+8. 섹션별 최대 기사 수: {limits}
+9. rulings(오늘의 주요 판결)는 법리·양형 판단이 드러난 구체적 판결·결정만 고른다(군 관련 판결,
+   대법원 법리 판단, 증거능력·양형 쟁점 등). 내란·계엄·특검 사건 재판은 special_counsel로,
+   법원·헌재의 조직·인사·일정은 law_judiciary로, 수사기관 동향은 law_investigation으로 보낸다.
+10. law_commentary는 판례 평석·분석, 법률 칼럼·기고처럼 해설이 중심인 글만 담는다(일반 보도 기사 제외).
+11. 결과는 섹션 키별 기사 id 배열(JSON)과 daily_summary 필드로 출력한다. 존재하지 않는 id를 만들지 마라.
+12. daily_summary: 오늘 전체 기사 중 가장 중요한 흐름을 하나의 자연스러운 한국어 문장으로
    요약하라. 130자 이내, 구체적 사건·인물 중심으로 쓰고 "다양한 소식이 있었다" 같은
    상투적 문구는 쓰지 마라."""
 
@@ -112,10 +130,14 @@ def _assemble(result: dict, candidates: list[dict], limits: dict) -> tuple[dict[
     return sections, daily_summary
 
 
-def _articles_message(candidates: list[dict]) -> str:
-    """LLM 입력 본문 — 오늘 날짜(KST)를 앞에 붙여 '오늘이 아닌 과거' 판단의 기준을 준다."""
+def _articles_message(candidates: list[dict], recent_titles: list[str] | None = None) -> str:
+    """LLM 입력 본문 — 오늘 날짜(KST)를 앞에 붙여 '오늘이 아닌 과거' 판단의 기준을 주고,
+    최근 발송본 제목(recently_sent)을 함께 넘겨 새 진전 없는 재보도를 빼게 한다(규칙 5)."""
     today = datetime.now(KST).strftime("%Y-%m-%d")
-    return f"오늘(KST): {today}\n기사 목록:\n" + json.dumps(_payload(candidates), ensure_ascii=False)
+    head = f"오늘(KST): {today}\n"
+    if recent_titles:
+        head += "recently_sent(최근 발송본에 이미 실린 기사 제목):\n" + json.dumps(recent_titles, ensure_ascii=False) + "\n"
+    return head + "기사 목록:\n" + json.dumps(_payload(candidates), ensure_ascii=False)
 
 
 def _payload(candidates: list[dict]) -> list[dict]:
@@ -125,6 +147,7 @@ def _payload(candidates: list[dict]) -> list[dict]:
             "title": a["title"],
             "source": a["source"],
             "keyword": a["keyword"],
+            "coverage": a.get("coverage"),
             "published": _published_hint(a),
             "content": _content_excerpt(a),
         }
@@ -137,7 +160,7 @@ def _system(limits: dict) -> str:
 
 
 def classify(
-    candidates: list[dict], config: dict, stats: dict | None = None
+    candidates: list[dict], config: dict, stats: dict | None = None, recent_titles: list[str] | None = None
 ) -> tuple[dict[str, list[dict]], str]:
     """후보 기사를 섹션별로 배치해 ({section_key: [기사]}, daily_summary)를 반환.
 
@@ -149,10 +172,11 @@ def classify(
       classify_fallback: true(기본) | false — false면 Gemini 실패 시 대체하지 않고 예외를 그대로 낸다
         (모델 측정처럼 '대체된 결과'가 곧 측정 실패인 경우용).
     Claude 경로 선택 키는 _classify_claude 참고.
+    recent_titles: 최근 발송본 기사 제목(규칙 5 — 새 진전 없는 같은 사건 재보도 탈락용). 없으면 생략.
     """
     if str(config.get("classify_provider") or "anthropic").lower() == "gemini":
         try:
-            return _classify_gemini(candidates, config, stats)
+            return _classify_gemini(candidates, config, stats, recent_titles)
         except Exception as e:  # 어떤 실패든 Claude로 대체한다
             if config.get("classify_fallback", True) is False:
                 raise
@@ -161,7 +185,7 @@ def classify(
                 stats.clear()
                 stats["fallback_from"] = config.get("gemini_classify_model", "gemini-4-neon")
                 stats["fallback_reason"] = str(e)[:300]
-    return _classify_claude(candidates, config, stats)
+    return _classify_claude(candidates, config, stats, recent_titles)
 
 
 def _gemini_retryable(e: Exception) -> bool:
@@ -177,10 +201,10 @@ class _GeminiResponseError(RuntimeError):
     """Gemini 분류 응답이 비었거나 필드가 빠졌을 때."""
 
 
-def _gemini_call(client, model: str, level: str, candidates: list[dict], limits: dict):
+def _gemini_call(client, model: str, level: str, candidates: list[dict], limits: dict, recent_titles=None):
     response = client.models.generate_content(
         model=model,
-        contents=_articles_message(candidates),
+        contents=_articles_message(candidates, recent_titles),
         config={
             "system_instruction": _system(limits),
             "response_mime_type": "application/json",
@@ -210,7 +234,7 @@ def _gemini_call(client, model: str, level: str, candidates: list[dict], limits:
 
 
 def _classify_gemini(
-    candidates: list[dict], config: dict, stats: dict | None = None
+    candidates: list[dict], config: dict, stats: dict | None = None, recent_titles: list[str] | None = None
 ) -> tuple[dict[str, list[dict]], str]:
     """3단계를 Gemini로 실행한다(Claude와 같은 지시문·JSON 스키마·입력)."""
     api_key = os.environ.get("GEMINI_API_KEY")
@@ -229,7 +253,7 @@ def _classify_gemini(
     delay = float(config.get("gemini_classify_retry_delay", 15))
     for attempt in range(1, attempts + 1):
         try:
-            response, result = _gemini_call(client, model, level, candidates, limits)
+            response, result = _gemini_call(client, model, level, candidates, limits, recent_titles)
             break
         except Exception as e:
             # 같은 모델로만 다시 시도한다(다른 모델로 대체하지 않음). 영구 오류(인증·요청 형식)는 바로 낸다.
@@ -255,7 +279,7 @@ def _classify_gemini(
 
 
 def _classify_claude(
-    candidates: list[dict], config: dict, stats: dict | None = None
+    candidates: list[dict], config: dict, stats: dict | None = None, recent_titles: list[str] | None = None
 ) -> tuple[dict[str, list[dict]], str]:
     """Claude로 분류한다.
 
@@ -285,7 +309,7 @@ def _classify_claude(
         "messages": [
             {
                 "role": "user",
-                "content": _articles_message(candidates),
+                "content": _articles_message(candidates, recent_titles),
             }
         ],
     }

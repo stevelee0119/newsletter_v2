@@ -36,6 +36,9 @@ log = logging.getLogger(__name__)
 
 _BRACKET_RE = re.compile(r"[\[\(【〈<「](단독|속보|종합|영상|포토|사진|르포|인터뷰|기획|현장)[^\]\)】〉>」]*[\]\)】〉>」]")
 _PUNCT_RE = re.compile(r"[^\w가-힣 ]")
+_EXCLUSIVE_RE = re.compile(r"[\[\(【〈<「]\s*단독")
+# 속보·사진·영상 표기 기사는 같은 사건의 대표로 고르지 않는다(본문이 짧거나 없음)
+_FLASH_RE = re.compile(r"[\[\(【〈<「]\s*(속보|포토|사진|영상|현장영상|[^\]]{0,6}Pic)\s*[\]\)】〉>」]", re.I)
 
 
 def normalize_title(title: str) -> str:
@@ -58,7 +61,8 @@ def _document_frequency(token_sets: list[set[str]]) -> dict[str, int]:
 
 
 def _has_distinctive_shared_token(
-    tokens_a: set[str], tokens_b: set[str], df: dict[str, int], n_docs: int, min_idf: float
+    tokens_a: set[str], tokens_b: set[str], df: dict[str, int], n_docs: int, min_idf: float,
+    max_df: int | None = None,
 ) -> bool:
     """두 제목이 이번 배치에서 드문(고유한) 단어를 공유하는지 판단.
 
@@ -66,7 +70,11 @@ def _has_distinctive_shared_token(
     낮으므로 신호에 기여하지 않고, "림팩", "윤한홍"처럼 소수 기사에만
     등장하는 단어는 idf가 높아 하나만 공유해도 같은 사건 신호로 취급한다.
     """
+    if max_df is not None and max_df <= 0:
+        return False
     for t in tokens_a & tokens_b:
+        if max_df is not None and df.get(t, 1) > max_df:
+            continue
         idf = math.log((n_docs + 1) / (df.get(t, 1) + 1))
         if idf >= min_idf:
             return True
@@ -84,6 +92,7 @@ def _is_similar(
     df: dict[str, int],
     n_docs: int,
     distinctive_idf: float,
+    distinctive_max_df: int | None = None,
 ) -> bool:
     """두 제목이 같은 사건을 다루는지 판단 (편집거리 유사도 OR 핵심어 겹침 OR 특이 공유 어절)."""
     if fuzz.token_set_ratio(norm_a, norm_b) >= threshold:
@@ -95,7 +104,7 @@ def _is_similar(
         overlap = len(shared) / min(len(tokens_a), len(tokens_b)) * 100
         if overlap >= overlap_threshold:
             return True
-    return _has_distinctive_shared_token(tokens_a, tokens_b, df, n_docs, distinctive_idf)
+    return _has_distinctive_shared_token(tokens_a, tokens_b, df, n_docs, distinctive_idf, distinctive_max_df)
 
 
 def _media_rank(source: str, rank_list: list[str]) -> int:
@@ -120,6 +129,7 @@ def dedupe(articles: list[dict], config: dict) -> list[dict]:
     overlap_threshold = config.get("dedupe_overlap_threshold", 40)
     min_shared_tokens = config.get("dedupe_min_shared_tokens", 2)
     distinctive_idf = config.get("dedupe_distinctive_idf", 3.0)
+    distinctive_max_df = config.get("dedupe_distinctive_max_df")
 
     # 1) 동일 URL / 동일 (제목, 언론사) 제거 — 키워드가 달라 중복 수집된 경우
     seen: dict[tuple, dict] = {}
@@ -130,7 +140,7 @@ def dedupe(articles: list[dict], config: dict) -> list[dict]:
     unique = list(seen.values())
 
     # 2) 언론사 순위 → 상세도 순으로 정렬 후 그리디 클러스터링 (카테고리 무관)
-    unique.sort(key=lambda a: (_media_rank(a["source"], rank_list), -_detail_score(a)))
+    unique.sort(key=lambda a: (bool(_FLASH_RE.search(a["title"])), _media_rank(a["source"], rank_list), -_detail_score(a)))
 
     # 배치 전체 기준 문서빈도 — 특이 공유 어절 판단에 사용(대표 선정 여부와 무관하게 고정)
     all_tokens = [_significant_tokens(normalize_title(a["title"])) for a in unique]
@@ -140,25 +150,43 @@ def dedupe(articles: list[dict], config: dict) -> list[dict]:
     representatives: list[dict] = []
     norm_cache: list[str] = []
     tokens_cache: list[set[str]] = []
+    cluster_sources: list[set[str]] = []
     for a, tokens in zip(unique, all_tokens):
         norm = normalize_title(a["title"])
-        is_dup = any(
-            _is_similar(
-                norm, tokens, rep_norm, rep_tokens,
-                threshold, overlap_threshold, min_shared_tokens, df, n_docs, distinctive_idf,
-            )
-            for rep_norm, rep_tokens in zip(norm_cache, tokens_cache)
+        hit = next(
+            (
+                i for i, (rep_norm, rep_tokens) in enumerate(zip(norm_cache, tokens_cache))
+                if _is_similar(
+                    norm, tokens, rep_norm, rep_tokens,
+                    threshold, overlap_threshold, min_shared_tokens, df, n_docs, distinctive_idf,
+                    distinctive_max_df,
+                )
+            ),
+            None,
         )
-        if not is_dup:
+        if hit is None:
             representatives.append(a)
             norm_cache.append(norm)
             tokens_cache.append(tokens)
+            cluster_sources.append({a["source"]})
+        else:
+            cluster_sources[hit].add(a["source"])
 
-    # 3) 카테고리별 후보 상한 적용 (대표 기사가 최종 배정된 category 기준)
+    # 보도 매체 수(coverage) — 같은 사건을 다룬 매체가 많을수록 중요한 사건이라는 신호.
+    # 후보 상한을 적용할 때 우선순위로 쓰고(단독 기사는 가산), 3단계 분류에도 참고값으로 넘긴다.
+    for a, srcs in zip(representatives, cluster_sources):
+        a["coverage"] = len(srcs)
+    ordered = sorted(
+        representatives,
+        key=lambda a: (-(a["coverage"] + (3 if _EXCLUSIVE_RE.search(a["title"]) else 0)),
+                       _media_rank(a["source"], rank_list)),
+    )
+
+    # 3) 카테고리별 후보 상한 적용 (대표 기사가 최종 배정된 category 기준, 보도 매체 수 많은 순)
     limits = config.get("candidate_limits") or {}
     counts: dict[str, int] = {}
     capped: list[dict] = []
-    for a in representatives:
+    for a in ordered:
         cat = a["category"]
         limit = limits.get(cat, 999)
         if counts.get(cat, 0) < limit:

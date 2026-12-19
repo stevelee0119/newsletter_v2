@@ -16,6 +16,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -45,6 +46,8 @@ _URL_DATE_RE = re.compile(r"(?<!\d)(20\d{2})([/-]?)(\d{2})\2(\d{2})")
 # 원문 발행 시각 패턴 — 우선순위 순. JSON 값은 Next.js RSC처럼 따옴표가 \" · \\\" 로 이스케이프된 경우도 허용.
 _Q = r'\\*"'
 _META_DATE_PATTERNS = [
+    # 네이버 뉴스 기사 페이지(n.news.naver.com): 최초 게재 시각(수정 시각 _ARTICLE_MODIFY_DATE_TIME과 구분)
+    re.compile(r'_ARTICLE_DATE_TIME["\'][^>]*data-date-time=["\']([^"\']+)["\']'),
     re.compile(r'property=["\']article:published_time["\'][^>]*content=["\']([^"\']+)["\']', re.I),
     re.compile(r'content=["\']([^"\']+)["\'][^>]*property=["\']article:published_time["\']', re.I),
     re.compile(r'itemprop=["\']datePublished["\'][^>]*content=["\']([^"\']+)["\']', re.I),
@@ -149,9 +152,92 @@ def _google_news_request(
     raise last_exc
 
 
-def _rss_url(keyword: str) -> str:
-    query = f'"{keyword}" when:1d'
+# 구글 뉴스 RSS는 검색어당 최대 100건(관련도순)만 준다 — 이 수에 닿으면 '포화'로 보고 날짜 분할 검색
+_RSS_CAP = 100
+# 구글 뉴스 after:/before: 연산자의 날짜 경계는 미국 태평양시 기준(실측: after:12-17 before:12-18 =
+# KST 12-17 17:00~12-18 16:59)
+_GOOGLE_DATE_TZ = ZoneInfo("America/Los_Angeles")
+
+
+def _rss_url(keyword: str, query: str | None = None) -> str:
+    query = query or f'"{keyword}" when:1d'
     return f"{RSS_BASE}?{urllib.parse.urlencode({'q': query, 'hl': 'ko', 'gl': 'KR', 'ceid': 'KR:ko'})}"
+
+
+def _split_queries(keyword: str, since: datetime, now: datetime) -> list[str]:
+    """포화 키워드를 태평양시 날짜 단위 검색어로 나눈다(수집 범위에 걸친 날짜마다 1개)."""
+    start = since.astimezone(_GOOGLE_DATE_TZ).date()
+    end = now.astimezone(_GOOGLE_DATE_TZ).date()
+    out = []
+    d = start
+    while d <= end:
+        out.append(f'"{keyword}" after:{d.isoformat()} before:{(d + timedelta(days=1)).isoformat()}')
+        d += timedelta(days=1)
+    return out
+
+
+class MediaResolver:
+    """언론사 표기 정규화(별칭·도메인 → media_rank 표준 이름)와 주요 매체 허용 판정."""
+
+    def __init__(self, config: dict):
+        self.rank = list(config.get("media_rank") or [])
+        self._rank_set = set(self.rank)
+        self.aliases = dict(config.get("media_aliases") or {})
+        domains = [
+            (d.lower().lstrip("."), name)
+            for name, ds in (config.get("media_domains") or {}).items()
+            for d in (ds or [])
+        ]
+        # 긴 도메인 우선(biz.chosun.com=조선비즈가 chosun.com=조선일보보다 먼저)
+        self.domains = sorted(domains, key=lambda x: -len(x[0]))
+        self.major_only = bool(config.get("major_media_only", False))
+        self.blocklist = set(config.get("source_blocklist") or [])
+
+    def from_url(self, url_or_host: str) -> str | None:
+        text = (url_or_host or "").strip()
+        host = urllib.parse.urlsplit(text if "://" in text else f"//{text}").netloc.lower().split(":")[0]
+        for dom, name in self.domains:
+            if host == dom or host.endswith("." + dom):
+                return name
+        return None
+
+    def canonical(self, source: str, link: str | None = None) -> str:
+        s = (source or "").strip()
+        if s in self.aliases:
+            return self.aliases[s]
+        if s in self._rank_set:
+            return s
+        if "." in s and " " not in s:  # 출처 표기가 도메인·URL인 경우(www.dt.co.kr 등)
+            name = self.from_url(s)
+            if name:
+                return name
+        if link and "news.google.com" not in link:
+            name = self.from_url(link)
+            if name:
+                return name
+        return s
+
+    def allowed(self, source: str) -> bool:
+        if source in self.blocklist:
+            return False
+        return source in self._rank_set if self.major_only else True
+
+    def apply(self, articles: list[dict]) -> list[dict]:
+        """출처를 표준 이름으로 바꾸고 허용되지 않은 매체 기사를 뺀다."""
+        kept, dropped = [], {}
+        for a in articles:
+            a["source"] = self.canonical(a.get("source", ""), a.get("link"))
+            if self.allowed(a["source"]):
+                kept.append(a)
+            else:
+                dropped[a["source"]] = dropped.get(a["source"], 0) + 1
+        if dropped:
+            top = sorted(dropped.items(), key=lambda x: -x[1])[:10]
+            log.info(
+                "주요 매체 외 기사 제외: %d건 (%d개 매체, 상위: %s)",
+                sum(dropped.values()), len(dropped), ", ".join(f"{k} {v}" for k, v in top),
+            )
+        return kept
 
 
 def _parse_pubdate(text: str | None) -> datetime | None:
@@ -270,24 +356,30 @@ def _clean_title(title: str, source: str) -> str:
 
 
 def _fetch_keyword_once(
-    keyword: str, category: str, since: datetime
-) -> tuple[list[dict], Exception | None]:
-    """단일 키워드 RSS를 조회해 (기사 목록, 실패 예외 또는 None)을 반환."""
+    keyword: str, category: str, since: datetime, query: str | None = None
+) -> tuple[list[dict], Exception | None, int]:
+    """단일 키워드 RSS를 조회해 (기사 목록, 실패 예외 또는 None, RSS 항목 수)를 반환.
+
+    query를 주면 기본 검색어('"키워드" when:1d') 대신 그 검색어로 조회한다(포화 분할 검색용).
+    RSS 항목 수는 기간 필터 전 원래 개수 — 구글 상한(100)에 닿았는지 판단하는 데 쓴다.
+    """
     try:
         resp = _google_news_request(
             "GET",
-            _rss_url(keyword),
-            label=f"RSS({keyword})",
+            _rss_url(keyword, query),
+            label=f"RSS({query or keyword})",
             headers=HEADERS,
             timeout=20,
         )
         resp.raise_for_status()
         root = ET.fromstring(resp.content)
     except Exception as e:
-        return [], e
+        return [], e, 0
 
     articles = []
+    n_items = 0
     for item in root.iter("item"):
+        n_items += 1
         title = (item.findtext("title") or "").strip()
         link = (item.findtext("link") or "").strip()
         source = (item.findtext("source") or "").strip()
@@ -309,68 +401,97 @@ def _fetch_keyword_once(
                 "category": category,
             }
         )
-    return articles, None
+    return articles, None, n_items
 
 
 def fetch_keyword(keyword: str, category: str, since: datetime) -> list[dict]:
     """단일 키워드의 RSS를 조회해 기사 dict 목록을 반환."""
-    articles, err = _fetch_keyword_once(keyword, category, since)
+    articles, err, _ = _fetch_keyword_once(keyword, category, since)
     if err is not None:  # 개별 키워드 실패는 건너뜀
         log.warning("RSS 수집 실패 (%s): %s", keyword, err)
     return articles
 
 
-def collect_all(config: dict) -> list[dict]:
-    """config의 전체 키워드를 병렬 수집 (429 등 실패 키워드는 쿨다운 후 2차 재수집)."""
-    since = datetime.now(timezone.utc) - timedelta(hours=config.get("lookback_hours", 28))
-    blocklist = set(config.get("source_blocklist") or [])
+def _run_rss_jobs(
+    jobs: list[tuple[str, str, str | None]], since: datetime, label: str
+) -> tuple[list[dict], dict[tuple, int]]:
+    """(키워드, 카테고리, 검색어) 작업들을 병렬 조회(실패분은 쿨다운 후 1회 재시도).
 
-    jobs = []
-    for category, keywords in config["keywords"].items():
-        for kw in keywords:
-            jobs.append((kw, category))
-
+    반환: (기사 목록, {작업: RSS 항목 수}) — 끝내 실패한 작업은 항목 수 사전에 없다.
+    """
     results: list[dict] = []
-    failed_jobs: list[tuple[str, str, Exception]] = []
+    counts: dict[tuple, int] = {}
+    failed: list[tuple] = []
     with ThreadPoolExecutor(max_workers=_GOOGLE_RSS_WORKERS) as pool:
-        futures = {
-            pool.submit(_fetch_keyword_once, kw, cat, since): (kw, cat) for kw, cat in jobs
-        }
+        futures = {pool.submit(_fetch_keyword_once, kw, cat, since, q): (kw, cat, q) for kw, cat, q in jobs}
         for fut in as_completed(futures):
-            kw, cat = futures[fut]
-            arts, err = fut.result()
+            job = futures[fut]
+            arts, err, n = fut.result()
             if err is not None:
-                failed_jobs.append((kw, cat, err))
+                failed.append(job)
             else:
                 results.extend(arts)
+                counts[job] = n
 
-    if failed_jobs:
-        log.info(
-            "RSS 1차 수집 실패 키워드 %d/%d개 — 3초 쿨다운 후 재수집 시도",
-            len(failed_jobs), len(jobs),
-        )
+    if failed:
+        log.info("RSS %s 실패 %d/%d개 — 3초 쿨다운 후 재수집 시도", label, len(failed), len(jobs))
         time.sleep(3.0)
         recovered = 0
         with ThreadPoolExecutor(max_workers=2) as pool:
-            retry_futures = {
-                pool.submit(_fetch_keyword_once, kw, cat, since): (kw, cat)
-                for kw, cat, _ in failed_jobs
-            }
-            for fut in as_completed(retry_futures):
-                kw, _ = retry_futures[fut]
-                arts, err = fut.result()
+            futures = {pool.submit(_fetch_keyword_once, kw, cat, since, q): (kw, cat, q) for kw, cat, q in failed}
+            for fut in as_completed(futures):
+                job = futures[fut]
+                arts, err, n = fut.result()
                 if err is not None:
-                    log.warning("RSS 수집 실패 (%s): %s", kw, err)
+                    log.warning("RSS 수집 실패 (%s): %s", job[2] or job[0], err)
                 else:
                     recovered += 1
                     results.extend(arts)
+                    counts[job] = n
         if recovered:
-            log.info("RSS 2차 재수집으로 %d/%d개 키워드 복구 완료", recovered, len(failed_jobs))
+            log.info("RSS 재수집으로 %d/%d개 복구 완료", recovered, len(failed))
+    return results, counts
 
-    if blocklist:
-        results = [a for a in results if a["source"] not in blocklist]
 
-    log.info("수집 완료: %d건 (키워드 %d개)", len(results), len(jobs))
+def collect_all(config: dict) -> list[dict]:
+    """config의 전체 키워드를 수집한다.
+
+    1) 구글 뉴스 RSS — 키워드별 '"키워드" when:1d' 병렬 조회(실패분 쿨다운 후 재수집).
+    2) 결과가 RSS 상한(100건)에 닿은 키워드는 태평양시 날짜 단위로 나눠 다시 조회해 합친다
+       (split_saturated_queries, 기본 true).
+    3) 네이버 뉴스 검색 API(선택, 키 있을 때만) — naver.collect_naver 참고.
+    4) 언론사 표기를 표준 이름으로 바꾸고 주요 매체(major_media_only)만 남긴다.
+    """
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(hours=config.get("lookback_hours", 28))
+
+    jobs = [(kw, cat, None) for cat, kws in config["keywords"].items() for kw in kws]
+    results, counts = _run_rss_jobs(jobs, since, "1차 수집")
+
+    if config.get("split_saturated_queries", True):
+        saturated = [job for job, n in counts.items() if n >= _RSS_CAP]
+        if saturated:
+            split_jobs = [(kw, cat, q) for kw, cat, _ in saturated for q in _split_queries(kw, since, now)]
+            log.info(
+                "RSS 상한(%d건) 도달 키워드 %d개 — 날짜 분할 검색 %d건 추가: %s",
+                _RSS_CAP, len(saturated), len(split_jobs), ", ".join(j[0] for j in saturated),
+            )
+            extra, _ = _run_rss_jobs(split_jobs, since, "분할 검색")
+            results.extend(extra)
+
+    try:
+        from .naver import collect_naver
+
+        naver = collect_naver(config, since)
+    except Exception as e:  # 선택 연동 — 실패해도 구글 수집분으로 계속
+        log.warning("네이버 뉴스 검색 실패(건너뜀): %s", e)
+        naver = []
+    # 네이버 결과를 앞에 둔다: 같은 (매체, 제목)이면 dedupe가 먼저 본 것(네이버 링크)을 남긴다
+    results = naver + results
+
+    n_raw = len(results)
+    results = MediaResolver(config).apply(results)
+    log.info("수집 완료: %d건 → 매체 필터 후 %d건 (키워드 %d개)", n_raw, len(results), len(jobs))
     return results
 
 

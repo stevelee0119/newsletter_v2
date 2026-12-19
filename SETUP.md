@@ -54,6 +54,20 @@
 
 ---
 
+## 3-1. 네이버 검색 API 키 (선택, 2026-12-18)
+
+구글 뉴스 RSS는 검색어당 100건(관련도순)만 주고, 일부 기사(법률신문 평석·국방일보·일부 단독)와 뉴시스 일정 기사를 색인하지 않습니다. 네이버 뉴스 검색 API를 연결하면 같은 키워드를 최신순으로 키워드당 최대 500건까지 더 훑고, 네이버 제휴 매체 기사는 `n.news.naver.com` 링크로 싣습니다. 키가 없으면 이 단계만 건너뛰고 나머지는 그대로 동작합니다. 무료(하루 25,000회 한도, 실행당 약 120~600회).
+
+1. https://developers.naver.com/apps/#/register 에서 애플리케이션 등록
+   - 사용 API: **검색** 선택
+   - 비로그인 오픈 API 서비스 환경: **WEB 설정**에 아무 URL(예: 이 저장소 주소) 입력
+2. 등록 후 '내 애플리케이션'에서 **Client ID**·**Client Secret** 확인
+3. 저장소 → Settings → Secrets and variables → Actions → **New repository secret**
+   - `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET`
+4. 확인: 다음 실행 로그에 `네이버 뉴스 검색: N건`이 찍히면 정상. `네이버 API 키 없음`이면 Secret 이름을, `네이버 검색 실패 (…): 401`이면 키 값을, `403`이면 애플리케이션의 사용 API에 '검색'이 들어 있는지 확인합니다
+
+---
+
 ## 4. 동작 확인
 
 1. 저장소 → **Actions** 탭 → `daily-newsletter` → **Run workflow** (수동 실행)
@@ -66,7 +80,7 @@
 
 ---
 
-**조간 1면 톱만 확인(발송 없음)**: 새 Secret이나 외부 계정 없이 네이버 뉴스 공개 페이지만 읽습니다. 로컬이나 러너에서 `python -m src.main frontpage`를 실행하면 6️⃣ 섹션만 화면에 찍고 파일 생성·발송은 하지 않습니다. 신문이 "확인 못 함"으로 나오면 실행 로그의 `1면 출처 HTTP …`/`요청 실패` 줄로 원인을 봅니다(네이버 페이지 구조가 바뀐 경우 `src/frontpage.py`의 정규식 갱신 필요).
+**조간 1면 톱만 확인(발송 없음)**: 새 Secret이나 외부 계정 없이 네이버 뉴스 공개 페이지만 읽습니다. 로컬이나 러너에서 `python -m src.main frontpage`를 실행하면 1면 톱 섹션만 화면에 찍고 파일 생성·발송은 하지 않습니다. 신문이 "확인 못 함"으로 나오면 실행 로그의 `1면 출처 HTTP …`/`요청 실패` 줄로 원인을 봅니다(네이버 페이지 구조가 바뀐 경우 `src/frontpage.py`의 정규식 갱신 필요).
 
 ---
 
@@ -80,13 +94,16 @@
 ## 6. 설정 변경
 
 - **키워드/섹션 분량/언론사 순위**: `config.yaml`
+- **실을 매체**: `major_media_only: true`면 `media_rank`에 있는 매체만 수집합니다. 매체를 더하려면 `media_rank`에 이름을 넣고, 구글 출처 표기가 다르면 `media_aliases`에, 네이버 결과까지 받으려면 `media_domains`에 도메인을 넣습니다. 실행 로그의 `주요 매체 외 기사 제외: … (상위: …)` 줄에서 빠진 매체를 확인할 수 있습니다
+- **오늘의 주요 일정**: `config.yaml`의 `schedules`(매체가 제목 형식을 바꾸면 `title` 정규식을 고침). 실행 로그 `일정 기사 확인 못 함: …`은 대개 생성 시각이 일정 기사 게재(05:00~06:00)보다 이른 경우입니다
 - **수집 시효**: `config.yaml`의 `lookback_hours` (기본 24)
 - **과거 기사 유입 대응**: `freshness_drop_unverified`(기본 `true` — 발행일 표기가 없는 매체 기사는 분류 전부터 제외). 정상 기사가 너무 많이 빠지면 실행 로그의 `발행일 확인 불가로 제외` 줄로 매체를 확인해 `src/collect.py`의 `_META_DATE_PATTERNS`/`_BYLINE_DATE_RE`에 그 매체의 발행일 표기를 추가하거나, 임시로 `false`. 과거 기사가 섞이면 로그의 `발행일 재검증에서 제외` 줄이 없는지 확인 후 해당 원문 페이지의 발행일 표기 형식을 패턴에 추가
 - **재수록 금지 기간**: `history_dedupe_days` (기본 7, 0이면 끔)
 - **실행 시각**: `.github/workflows/newsletter.yml`의 cron
 - **당일분 재발송**: 수동 `Run workflow`에서 `force=false`, `resend=true`로 실행하면 기존 당일 아카이브를 텔레그램으로 다시 보냄
 - **모델**: 3단계 분류는 `config.yaml`의 `classify_provider`(`gemini`)·`gemini_classify_model`(`gemini-4-neon`)·`gemini_classify_thinking_level`(`MEDIUM`), 2단계는 `gemini_model`. Claude로 되돌리려면 `classify_provider: anthropic`(이때 `model`과 `ANTHROPIC_API_KEY` 사용)
-- **중복 판단 민감도**: `config.yaml`의 `dedupe_threshold` / `dedupe_overlap_threshold` / `dedupe_distinctive_idf`
+- **중복 판단 민감도**: `config.yaml`의 `dedupe_threshold` / `dedupe_overlap_threshold` / `dedupe_distinctive_idf`·`dedupe_distinctive_max_df`(0 = 드문 단어 신호 끔 — 큰 배치에서 오병합이 많아 꺼 둠)
+- **후보 규모(비용)**: `candidate_limits`(합계 약 420). 줄이면 비용이 줄고 수작업본 재현율도 떨어집니다(PRD §3.3 실측)
 
 ## 7. 로컬 테스트
 
@@ -94,5 +111,6 @@
 pip install -r requirements.txt
 export GEMINI_API_KEY=...                                 # 필수 (2단계 필터 + 3단계 분류)
 export TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=...        # 선택 (없으면 발송 건너뜀)
+export NAVER_CLIENT_ID=... NAVER_CLIENT_SECRET=...         # 선택 (없으면 네이버 검색 건너뜀)
 python -m src.main run
 ```
