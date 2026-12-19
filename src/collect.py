@@ -643,17 +643,19 @@ def resolve_links(articles: list[dict], max_workers: int = _GOOGLE_RESOLVE_WORKE
 
         # 원문 URL 복원 성공 시 실제 발행 시각과 본문 추출 (이미 추출된 경우 생략)
         if "news.google.com" not in article["link"] and "page_published" not in article:
-            published, full_text, published_date = _fetch_page_info(article["link"])
-            # 네이버 검색 결과는 n.news.naver.com 링크라 실행 서버에서 그 페이지를 못 읽으면(2026-12-19 실측
-            # 144건) 언론사 원문 링크로 한 번 더 읽는다. 링크는 네이버 것을 유지한다
+            # 네이버 검색 결과는 n.news.naver.com 링크인데, GitHub 실행 서버에서는 그 페이지 요청이 대부분 시간
+            # 초과된다(2026-12-19 실측 134건 ReadTimeout, 건당 12초). 언론사 원문 링크를 먼저 읽고, 발행 시각이나
+            # 본문을 못 얻었을 때만 네이버 페이지를 읽는다. 싣는 링크는 네이버 것을 유지한다
             original = article.get("original_link")
-            if original and original != article["link"] and (
-                (published is None and published_date is None) or not full_text
-            ):
-                o_published, o_text, o_date = _fetch_page_info(original)
+            first, second = article["link"], None
+            if original and original != article["link"]:
+                first, second = original, article["link"]
+            published, full_text, published_date = _fetch_page_info(first)
+            if second and ((published is None and published_date is None) or not full_text):
+                s_published, s_text, s_date = _fetch_page_info(second)
                 if published is None and published_date is None:
-                    published, published_date = o_published, o_date
-                full_text = full_text or o_text
+                    published, published_date = s_published, s_date
+                full_text = full_text or s_text
             article["page_published"] = published
             article["page_published_date"] = published_date
             if full_text:

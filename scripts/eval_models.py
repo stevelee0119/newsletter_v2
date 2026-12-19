@@ -28,7 +28,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from src.classify import SECTION_DESC, SECTION_KEYS, classify  # noqa: E402
+from src.classify import SECTION_DESC, SECTION_KEYS, _limits_rule, classify  # noqa: E402
 from src.collect import collect_all, resolve_links  # noqa: E402
 from src.dedupe import _content_excerpt, dedupe, gemini_content_dedupe  # noqa: E402
 from src.format_newsletter import format_newsletter  # noqa: E402
@@ -157,7 +157,7 @@ J3_SYSTEM = """당신은 국방·법무 일간 뉴스 브리핑의 편집 품질
 - 각 기사는 가장 적합한 섹션 하나에만 둔다. 같은 사건·발표를 다룬 기사는 1건만 남긴다.
 - 독자와 무관한 기사(연예, 스포츠, 단순 시황, 광고성, 지역 단신 등)는 뺀다.
 - 본문상 과거 사건을 새 진전 없이 재보도한 기사는 뺀다(배경 설명·후속 진전은 과거 기사 아님).
-- 섹션별 최대 기사 수: {limits}. 섹션 안은 중요도 순.
+- {limits} 섹션 안은 중요도 순.
 - daily_summary는 가장 중요한 흐름을 130자 이내 한 문장으로, 사실에 맞게.
 
 [채점 항목]
@@ -196,7 +196,7 @@ J2_SYSTEM = """당신은 뉴스 중복·과거 기사 판정의 심사관이다.
 
 
 def judge_stage3(cands: list[dict], sections_ids: dict, summary: str, limits: dict, today: str) -> tuple[dict, dict]:
-    system = J3_SYSTEM.format(section_desc=SECTION_DESC, limits=json.dumps(limits, ensure_ascii=False))
+    system = J3_SYSTEM.format(section_desc=SECTION_DESC, limits=_limits_rule(limits))
     user = (f"오늘 날짜(KST): {today}\n\n후보 기사 목록:\n{json.dumps(payload(cands), ensure_ascii=False)}\n\n"
             f"편집 결과(섹션별 id, 중요도 순):\n{json.dumps(sections_ids, ensure_ascii=False)}\n\n"
             f"daily_summary: {summary}")
