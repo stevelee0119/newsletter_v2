@@ -72,6 +72,26 @@ keywords:
     - 국제법
     - 국제형사재판소
     - 국제사법재판소
+    # 2026-12-18 추가 — 변호사 수작업본(12-14~18) 제목에 자주 쓰였지만 기존 키워드로는 안 잡히던 어휘
+    - 軍
+    - 장병
+    - 예비군
+    - 병무청
+    - 국방위
+    - 합참의장
+    - 전작권
+    - 연합사
+    - 한미동맹
+    - 주한미군
+    - 북한군
+    - 미사일
+    - 방산
+    - 방위산업
+    - KF-21
+    - 드론
+    - 무인기
+    - 휴전
+    - 유엔
   law:
     - 대통령
     - 청와대
@@ -108,6 +128,24 @@ keywords:
     - 공소청
     - 중수청
     - 공수처
+    # 2026-12-18 추가 — 수작업본 제목 어휘(수사·사법기관·국회)
+    - 내란
+    - 계엄
+    - 특수본
+    - 탄핵
+    - 검찰
+    - 검사
+    - 대검
+    - 檢
+    - 대법
+    - 헌법재판소
+    - 헌법소원
+    - 법원행정처
+    - 청문회
+    - 가석방
+    - 특별사면
+    - 국선
+    - 경찰
   rulings:
     - 판결
     - 재판부 판결
@@ -119,19 +157,26 @@ keywords:
     - 법원 선고
     - 판사 선고
     - 판결 선고
-  schedule:
-    - 오늘의 법조
-    - 오늘의 사회
-    - 오늘의 국회
-    - 오늘의 인사
+    - 징역
+    - 무죄
+    - 집행유예
+    - 파기환송
+    - 원심
+  commentary:
+    - 판례
+    - 평석
+    - 판례분석
 
 # 1차(로컬) 중복 제거 후 LLM에 넘길 카테고리별 후보 상한
+# 2026-12-18: 키워드·포화 분할 검색 확대에 맞춰 상향(분류 입력 약 130~200 → 370건 안팎).
+# 상한 적용 순서는 보도 매체 수(coverage, 단독 가산) 많은 순. 실측(12-17·18 변호사 선택 기사 재현율,
+# 후보 단계): 합계 280 → 18/31·15/23, 420 → 22/31·17/23, 560 → 26/31·18/23. 비용과 절충해 420.
 candidate_limits:
-  special_counsel: 25
-  defense: 60
-  law: 60
-  rulings: 25
-  schedule: 15
+  special_counsel: 45
+  defense: 135
+  law: 165
+  rulings: 52
+  commentary: 22
 
 # 제목 유사도 클러스터링 임계값 (rapidfuzz token_set_ratio, 0~100)
 dedupe_threshold: 82
@@ -148,67 +193,225 @@ dedupe_min_shared_tokens: 2
 # 등장한 건수+1)) 값이 이 임계값 이상이면 "특이하다"고 판단 — 값이 클수록
 # 더 드문 단어만 신호로 인정(오탐 감소), 작을수록 더 공격적으로 병합(누락 감소).
 dedupe_distinctive_idf: 3.0
+# 위 '특이 공유 어절' 신호에 쓸 단어의 최대 등장 건수(절대값). 0이면 이 신호를 끈다.
+# 2026-12-18 실측: 후보 1,658건 배치에서 idf만 보면 '판결·대법·경찰·확정' 같은 흔한 단어도 특이어로
+# 판정돼 서로 다른 사건이 한 덩어리로 묶였다(대표 203건, 한 대표에 108건 흡수). 등장 3건 이하로
+# 제한해도 '4년·준비·받아' 같은 일반어 오병합이 대부분이라 끈다 — 같은 사건 병합은 편집거리·
+# 핵심어 겹침과 2·3단계 LLM이 맡는다(끈 상태 실측: 대표 831건, 표본 병합 대부분 정확).
+dedupe_distinctive_max_df: 0
 
 # 서브섹션별 최대 기사 수 (뉴스레터 분량)
+# 2026-12-18: 변호사 수작업본(12-14~18)의 섹션 구성·분량에 맞춤
 section_limits:
-  special_counsel: 8
+  special_counsel: 5
   defense_general: 6
   defense_nk_alliance: 4
   defense_industry: 4
   defense_intl_law: 4
-  law_assembly_gov: 5
-  law_general: 5
-  law_judiciary_agencies: 8
-  rulings: 6
-  schedules: 6
+  law_assembly_gov: 4
+  law_general: 4
+  law_judiciary: 5
+  law_investigation: 8
+  law_commentary: 3
+  rulings: 3
 
-# 언론사 순위 (앞일수록 우선 — "열람 많은 기사"의 대리 지표)
-# RSS의 <source> 표기와 매칭. 목록에 없는 언론사는 최하위 취급.
+# 최근 N일치 발송본의 기사 제목을 3단계 분류에 넘겨, 새 진전 없는 같은 사건 재보도를 빼게 한다. 0이면 끔.
+history_context_days: 2
+
+# 주요 매체만 싣기(2026-12-18 사용자 지시 "주요매체 중심", "베트남 등 해외 매체 제외").
+# true면 아래 media_rank에 있는 매체(별칭·도메인 정규화 후)의 기사만 수집한다 — 목록 밖의
+# 소규모·지역·해외 매체(Vietnam.vn, 미주중앙일보, Investing.com, 채용공고성 매체 등)는 모두 빠진다.
+# false면 이전처럼 전 매체를 받고 source_blocklist만 제외.
+major_media_only: true
+
+# 언론사 순위 = 주요 매체 허용 목록 (앞일수록 같은 사건 여러 보도 중 대표로 우선 선택).
+# 순서는 변호사 수작업본(12-14~18)의 매체 사용 빈도를 반영: 신문·통신 > 방송.
 media_rank:
   - 법률신문
+  - 국방일보
   - 연합뉴스
-  - KBS
-  - MBC
-  - SBS
-  - JTBC
-  - YTN
+  - 뉴스1
+  - 뉴시스
   - 조선일보
   - 중앙일보
   - 동아일보
-  - 한겨레
-  - 경향신문
   - 한국일보
   - 서울신문
   - 국민일보
   - 세계일보
   - 문화일보
+  - 한겨레
+  - 경향신문
+  - 서울경제
   - 매일경제
   - 한국경제
-  - 서울경제
   - 머니투데이
   - 파이낸셜뉴스
   - 이데일리
   - 아시아경제
   - 헤럴드경제
   - 아주경제
-  - 뉴시스
-  - 뉴스1
+  - 조선비즈
   - 디지털타임스
   - 전자신문
-  - 국방일보
-  - 더팩트
   - 이투데이
+  - 더팩트
+  - 뉴스핌
+  - 시사저널
+  - 아시아투데이
+  - 뉴스토마토
   - 노컷뉴스
+  - KBS
+  - MBC
+  - SBS
+  - JTBC
+  - YTN
+  - MBN
+  - 채널A
+  - TV조선
+  - 연합뉴스TV
   - 오마이뉴스
   - 프레시안
-  - 뉴스핌
-  - 아이뉴스24
   - 데일리안
+  - 아이뉴스24
+  - 매일신문
 
-# 수집에서 제외할 언론사 (해외/무관 매체 등)
+# 구글 뉴스 RSS의 <source> 표기 → media_rank 표준 이름 (같은 매체의 다른 표기)
+media_aliases:
+  KBS 뉴스: KBS
+  MBC 뉴스: MBC
+  SBS 뉴스: SBS
+  JTBC 뉴스: JTBC
+  MBN 뉴스: MBN
+  TV조선뉴스: TV조선
+  TV조선 뉴스: TV조선
+  OhmyNews: 오마이뉴스
+  Chosunbiz: 조선비즈
+  매일경제 마켓: 매일경제
+  노컷뉴스(CBS): 노컷뉴스
+  CBS노컷뉴스: 노컷뉴스
+
+# 매체 도메인 — 출처 표기가 도메인인 구글 기사(예: www.dt.co.kr)와 언론사 이름이 없는 네이버 검색 결과의
+# 원문 링크(originallink)를 표준 이름으로 바꾸는 데 쓴다. 하위 도메인 포함(news.sbs.co.kr → SBS).
+media_domains:
+  법률신문: [lawtimes.co.kr]
+  국방일보: [kookbang.dema.mil.kr]
+  연합뉴스: [yna.co.kr]
+  뉴스1: [news1.kr]
+  뉴시스: [newsis.com]
+  조선일보: [chosun.com]
+  중앙일보: [joongang.co.kr]
+  동아일보: [donga.com]
+  한국일보: [hankookilbo.com]
+  서울신문: [seoul.co.kr]
+  국민일보: [kmib.co.kr]
+  세계일보: [segye.com]
+  문화일보: [munhwa.com]
+  한겨레: [hani.co.kr]
+  경향신문: [khan.co.kr]
+  서울경제: [sedaily.com]
+  매일경제: [mk.co.kr]
+  한국경제: [hankyung.com]
+  머니투데이: [mt.co.kr]
+  파이낸셜뉴스: [fnnews.com]
+  이데일리: [edaily.co.kr]
+  아시아경제: [asiae.co.kr]
+  헤럴드경제: [heraldcorp.com]
+  아주경제: [ajunews.com]
+  조선비즈: [biz.chosun.com]
+  디지털타임스: [dt.co.kr]
+  전자신문: [etnews.com]
+  이투데이: [etoday.co.kr]
+  더팩트: [tf.co.kr]
+  뉴스핌: [newspim.com]
+  시사저널: [sisajournal.com]
+  아시아투데이: [asiatoday.co.kr]
+  뉴스토마토: [newstomato.com]
+  노컷뉴스: [nocutnews.co.kr]
+  KBS: [kbs.co.kr]
+  MBC: [imbc.com]
+  SBS: [sbs.co.kr]
+  JTBC: [jtbc.co.kr]
+  YTN: [ytn.co.kr]
+  MBN: [mbn.co.kr]
+  채널A: [ichannela.com]
+  TV조선: [tvchosun.com]
+  연합뉴스TV: [yonhapnewstv.co.kr]
+  오마이뉴스: [ohmynews.com]
+  프레시안: [pressian.com]
+  데일리안: [dailian.co.kr]
+  아이뉴스24: [inews24.com]
+  매일신문: [imaeil.com]
+
+# 뉴스레터 표기용 매체 약칭(수작업본 관례). 없으면 표준 이름 그대로.
+media_short:
+  연합뉴스: 연합
+  조선일보: 조선
+  중앙일보: 중앙
+  동아일보: 동아
+  한국일보: 한국
+  서울신문: 서울
+  국민일보: 국민
+  세계일보: 세계
+  문화일보: 문화
+  경향신문: 경향
+  서울경제: 서경
+  매일경제: 매경
+  한국경제: 한경
+  머니투데이: 머투
+  파이낸셜뉴스: 파이낸셜
+
+# 수집에서 제외할 언론사 (major_media_only=false일 때 쓰는 개별 차단 목록)
 source_blocklist: []
 
-# 조간 1면 톱 섹션(뉴스레터 말미 6️⃣) — 네이버 뉴스 '신문보기'의 오늘자 A1면 첫 기사 제목.
+# 키워드 검색 결과가 구글 뉴스 RSS 상한(100건)에 걸리면 같은 키워드를 미국 태평양시 날짜 단위
+# (after:D before:D+1)로 나눠 다시 검색해 합친다. 넓은 키워드(대통령·국방부 등)에서 묻히던 기사 보강.
+split_saturated_queries: true
+
+# 네이버 뉴스 검색 API(선택) — NAVER_CLIENT_ID·NAVER_CLIENT_SECRET Secret이 있을 때만 동작.
+# 최신순(sort=date) 100건씩 수집 범위를 벗어날 때까지 max_pages쪽까지 넘긴다(키워드당 최대 100×max_pages건).
+# 네이버 제휴 매체는 n.news.naver.com 링크로 싣는다(변호사 수작업본과 같은 링크 체계). 키가 없으면 건너뜀.
+naver_search:
+  enabled: true
+  max_pages: 5
+
+# 6️⃣ 오늘의 주요 일정 종합 — 매일 같은 매체가 같은 제목 형식으로 내는 일정 기사를 LLM 없이 직접 찾는다.
+# query: 구글 뉴스 검색어, title: 제목 정규식({m}=월, {d}=일 숫자로 치환), sources: 허용 매체(앞일수록 우선),
+# weekdays: 실을 요일(0=월 … 6=일, 없으면 매일), window_hours: 검색 범위(기본 lookback_hours),
+# feeds: 함께 훑을 언론사 RSS(구글 뉴스가 색인하지 않는 기사용 — 뉴시스 일정 기사는 구글에 거의 안 잡힘).
+# 표기: '• 라벨(매체) : 링크'(show_title이면 '• 기사 제목 : 링크'). 못 찾으면 "확인 못 함"으로 표기(대개 생성 시각이 일정 기사 게재 시각(05~06시)보다 이르기 때문).
+schedules:
+  - label: 이번주 법조 일정
+    query: '"이번주 법조 일정"'
+    title: '\(이번주 법조 일정\)'
+    sources: [법률신문]
+    show_title: true
+    weekdays: [0]
+    window_hours: 48
+  - label: 법조
+    query: '"오늘의 주요일정" 법조'
+    title: '\[오늘의 주요일정\]\s*법조\s*\(\s*{m}월\s*{d}일'
+    sources: [뉴시스]
+    feeds: [https://www.newsis.com/RSS/society.xml]
+  - label: 국회
+    query: '"오늘의 국회일정"'
+    title: '\[오늘의 국회일정\].{0,4}\(\s*{d}일|\[오늘의 국회일정\].*{m}월\s*{d}일'
+    sources: [뉴스1, 연합뉴스, 뉴스핌]
+  - label: 정치·정부
+    query: '"오늘의 주요일정" 정치'
+    title: '\[오늘의 주요일정\]\s*정치\s*[·ㆍ.]?\s*정부\s*\(\s*{d}일'
+    sources: [뉴스1]
+  - label: 사회
+    query: '"오늘의 주요일정" 사회'
+    title: '\[오늘의 주요일정\]\s*사회\s*\(\s*{m}월\s*{d}일'
+    sources: [뉴시스]
+    feeds: [https://www.newsis.com/RSS/society.xml]
+  - label: 인사
+    query: '"오늘의 인사"'
+    title: '^\[?\s*오늘의 인사'
+    sources: [경향신문, 이데일리]
+
+# 조간 1면 톱 섹션(뉴스레터 말미 7️⃣) — 네이버 뉴스 '신문보기'의 오늘자 A1면 첫 기사 제목.
 # oid는 네이버 언론사 코드. 목록 순서가 뉴스레터 표기 순서. 못 찾은 신문은 "확인 못 함"으로 표기.
 # 일요일은 수집하지 않고 "조간 미발행"으로 표기. 요청 타임아웃(초)·1회 재시도, 10개 동시 수집.
 # total_deadline_seconds: 1면 수집 전체 실제 경과 시간 기한(초). 넘긴 신문은 "확인 못 함". 기본 timeout_seconds×4+5.
