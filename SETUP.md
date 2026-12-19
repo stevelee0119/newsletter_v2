@@ -56,15 +56,18 @@
 
 ## 3-1. 네이버 검색 API 키 (선택, 2026-12-18)
 
-구글 뉴스 RSS는 검색어당 100건(관련도순)만 주고, 일부 기사(법률신문 평석·국방일보·일부 단독)와 뉴시스 일정 기사를 색인하지 않습니다. 네이버 뉴스 검색 API를 연결하면 같은 키워드를 최신순으로 키워드당 최대 500건까지 더 훑고, 네이버 제휴 매체 기사는 `n.news.naver.com` 링크로 싣습니다. 키가 없으면 이 단계만 건너뛰고 나머지는 그대로 동작합니다. 무료(하루 25,000회 한도, 실행당 약 120~600회).
+구글 뉴스 RSS는 검색어당 100건(관련도순)만 주고, 일부 기사(법률신문 평석·국방일보·일부 단독)와 뉴시스 일정 기사를 색인하지 않습니다. 네이버 뉴스 검색 API(NAVER API HUB)를 연결하면 같은 키워드를 최신순으로 키워드당 최대 500건까지 더 훑고, 네이버 제휴 매체 기사는 `n.news.naver.com` 링크로 싣습니다. 키가 없으면 이 단계만 건너뛰고 나머지는 그대로 동작합니다. 현재 무료(하루 25,000회·월 775,000회 한도, 실행당 약 120~600회).
 
-1. https://developers.naver.com/apps/#/register 에서 애플리케이션 등록
-   - 사용 API: **검색** 선택
-   - 비로그인 오픈 API 서비스 환경: **WEB 설정**에 아무 URL(예: 이 저장소 주소) 입력
-2. 등록 후 '내 애플리케이션'에서 **Client ID**·**Client Secret** 확인
-3. 저장소 → Settings → Secrets and variables → Actions → **New repository secret**
-   - `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET`
-4. 확인: 다음 실행 로그에 `네이버 뉴스 검색: N건`이 찍히면 정상. `네이버 API 키 없음`이면 Secret 이름을, `네이버 검색 실패 (…): 401`이면 키 값을, `403`이면 애플리케이션의 사용 API에 '검색'이 들어 있는지 확인합니다
+> **2026-12-19 변경**: 네이버 개발자센터(developers.naver.com)의 검색 API는 2026-07-31부터 신규 신청이 막혔고(기존 키는 2027-06-30까지만 동작), 네이버 클라우드 플랫폼의 **NAVER API HUB**로 옮겨졌습니다 — 공지 https://developers.naver.com/notice/article/32530 , 이관 안내 https://guide.ncloud-docs.com/docs/apihub-migration . 이 저장소는 API HUB 주소(`https://naverapihub.apigw.ntruss.com/search/v1/news`)와 헤더(`X-NCP-APIGW-API-KEY-ID`/`X-NCP-APIGW-API-KEY`)를 씁니다. 개발자센터 키는 넣어도 동작하지 않습니다.
+
+1. 네이버 클라우드 플랫폼(https://www.ncloud.com) 가입·로그인 후 콘솔 접속
+2. 콘솔 **Menu → All Services → Application Services → NAVER API HUB → Subscription → [서비스 이용 신청]** → 약관·개인정보 제3자 제공 동의 → [확인]
+3. **Application → [Application 등록]** → API 선택에서 **NAVER 검색 > 뉴스** 선택 → [다음] → Application 이름(영문·숫자·`-`, 20자 이내) 입력 → [완료]
+4. Application 목록의 **[인증 정보]** 에서 **Client ID**(X-NCP-APIGW-API-KEY-ID)·**Client Secret**(X-NCP-APIGW-API-KEY) 복사 — 채팅·코드에 붙여넣지 말 것
+5. (권장) 같은 목록의 **[한도 및 알림]** 에서 일별 한도(예: 2,000회)를 걸어 둡니다. 실행당 사용량은 약 120~600회이고, 일정 사용량을 넘으면 요금이 부과될 수 있습니다(가이드 https://guide.ncloud-docs.com/docs/apihub-application )
+6. 저장소 → Settings → Secrets and variables → Actions → **New repository secret**
+   - `NAVER_CLIENT_ID` ← Client ID, `NAVER_CLIENT_SECRET` ← Client Secret
+7. 확인: 다음 실행 로그에 `네이버 뉴스 검색: N건`이 찍히면 정상. `네이버 API 키 없음`이면 Secret 이름을, `네이버 검색 실패 (…): 401`·`403`이면 키 값과 Application에 '뉴스' API가 들어 있는지를 확인합니다
 
 ---
 

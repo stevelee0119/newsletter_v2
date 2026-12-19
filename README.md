@@ -80,7 +80,7 @@ cd newsletter_v2
 pip install -r requirements.txt
 ```
 
-자동 발송을 위해서는 GitHub Secrets 등록 등 최초 설정이 필요합니다 — **[SETUP.md](SETUP.md)** 를 순서대로 따라 하시면 됩니다 (Gemini API 키 → 텔레그램 봇 생성 → Anthropic API 키(측정 스크립트·Claude 경로용) → (선택) 네이버 검색 API 키).
+자동 발송을 위해서는 GitHub Secrets 등록 등 최초 설정이 필요합니다 — **[SETUP.md](SETUP.md)** 를 순서대로 따라 하시면 됩니다 (Gemini API 키 → 텔레그램 봇 생성 → Anthropic API 키(측정 스크립트·Claude 경로용) → (선택) 네이버 검색 API 키 — NAVER API HUB).
 
 로컬에서 1회 실행해 결과를 확인하려면:
 
@@ -134,7 +134,7 @@ python -m src.main run
 
 - **인프라**: GitHub Actions — 공개 저장소는 무료 무제한, 비공개 저장소는 월 2,000분 무료
 - **Gemini API**(필수): 2단계 hydrogen 약 $0.22 + 3단계 Neon 약 $0.29 = 실행당 약 $0.50, 월 약 $15(2026-12-12 실측, 후보 기사 수에 따라 변동). 2026-12-18 후보 상한을 약 200건에서 약 370~420건으로 늘려 입력 토큰이 2배 가까이 늘어나므로 실행당 약 $1 안팎(추정, 다음 실행 로그 토큰으로 확인 필요). 유료 결제(자동 충전)를 전제로 함
-- **네이버 뉴스 검색 API**(선택): 무료(하루 25,000회 한도, 실행당 약 120~600회)
+- **네이버 뉴스 검색 API**(선택, NAVER API HUB): 현재 무료(하루 25,000회 한도, 실행당 약 120~600회). 사용량이 일정량을 넘으면 과금될 수 있어 콘솔에서 일별 한도 설정 권장
 - **Claude API**: 운영 발송에는 쓰지 않음. 모델 비교 측정(`model-eval`)과 `classify_provider: anthropic` 경로에서만 사용
 
 ## 문서

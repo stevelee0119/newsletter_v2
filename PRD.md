@@ -45,7 +45,7 @@
 
 ### 3.1 수집 (Collector) — `src/collect.py`, `src/naver.py`
 - 소스 1: Google News RSS 한국판 (`hl=ko&gl=KR&ceid=KR:ko`), 키워드별 개별 쿼리(`"키워드" when:1d`)
-- 소스 2(선택, 2026-12-18): 네이버 뉴스 검색 API(`src/naver.py`) — `NAVER_CLIENT_ID`·`NAVER_CLIENT_SECRET` Secret이 있을 때만. 같은 키워드를 `sort=date`·`display=100`으로 수집 범위를 벗어날 때까지 `naver_search.max_pages`(기본 5)쪽까지 넘긴다. 응답에 언론사 이름이 없어 원문 링크(`originallink`) 도메인을 `media_domains`로 언론사에 대응시키고, 네이버 제휴 매체는 `n.news.naver.com` 링크로 싣는다. 네이버 결과를 목록 앞에 두어 같은 (매체, 제목)이면 네이버 링크가 남는다. 키가 없거나 실패하면 건너뜀(그레이스풀 스킵)
+- 소스 2(선택, 2026-12-18): 네이버 뉴스 검색 API(`src/naver.py`) — 2026-12-19부터 NAVER API HUB(네이버 클라우드 플랫폼) `GET https://naverapihub.apigw.ntruss.com/search/v1/news`, 헤더 `X-NCP-APIGW-API-KEY-ID`/`X-NCP-APIGW-API-KEY`(개발자센터 검색 API는 2026-07-31 신규 신청 중단·2027-06-30 종료, 공지 https://developers.naver.com/notice/article/32530). `NAVER_CLIENT_ID`·`NAVER_CLIENT_SECRET` Secret이 있을 때만. 같은 키워드를 `sort=date`·`display=100`으로 수집 범위를 벗어날 때까지 `naver_search.max_pages`(기본 5)쪽까지 넘긴다. 응답에 언론사 이름이 없어 원문 링크(`originallink`) 도메인을 `media_domains`로 언론사에 대응시키고, 네이버 제휴 매체는 `n.news.naver.com` 링크로 싣는다. 네이버 결과를 목록 앞에 두어 같은 (매체, 제목)이면 네이버 링크가 남는다. 키가 없거나 실패하면 건너뜀(그레이스풀 스킵)
 - 키워드 (config.yaml에서 관리, 총 123개 — 2026-12-18 변호사 수작업본(12-14~18) 제목 어휘로 확대): 특검 / 국방(軍·장병·예비군·전작권·주한미군·방산·KF-21·드론·휴전·유엔 등 추가) / 법조·공직(내란·계엄·특수본·탄핵·검찰·검사·檢·대법·헌법재판소·헌법소원·청문회·가석방·국선·경찰 등 추가) / 판결(징역·무죄·집행유예·파기환송·원심 추가) / 평석(판례·평석·판례분석). 일정 키워드는 없앰(§3.4.1 일정은 별도 수집)
 - **포화 분할 검색(2026-12-18)**: 구글 RSS는 검색어당 100건·관련도순만 준다. 결과가 100건에 닿은 키워드는 같은 키워드를 미국 태평양시 날짜 단위(`"키워드" after:D before:D+1`, 구글 날짜 경계가 태평양시 — 실측 after:12-17 before:12-18 = KST 12-17 17:00~12-18 16:59)로 수집 범위에 걸친 날짜마다 다시 검색해 합친다(`split_saturated_queries`, 12-19 실측: 24개 키워드 → 48건 추가 검색)
 - **1차 시효 필터(수집 단계)**: 발송 시각 기준 24시간 이내에 작성(RSS `pubDate`)된 기사만 포함. 발행일을 확인할 수 없는 기사는 안전하게 제외
@@ -226,7 +226,7 @@ GitHub Actions (cron 05:07 KST 1회)
 | Secret | 용도 | 필수 |
 |---|---|---|
 | `GEMINI_API_KEY` | Gemini API (2단계 필터 + 3단계 분류) | ✅ |
-| `NAVER_CLIENT_ID` / `NAVER_CLIENT_SECRET` | 네이버 뉴스 검색 API(수집 보강·일정 기사 검색, 2026-12-18) | 선택 (없으면 건너뜀) |
+| `NAVER_CLIENT_ID` / `NAVER_CLIENT_SECRET` | NAVER API HUB Application의 Client ID / Client Secret — 네이버 뉴스 검색 API(수집 보강·일정 기사 검색, 2026-12-18, API HUB 이관 2026-12-19) | 선택 (없으면 건너뜀) |
 | `ANTHROPIC_API_KEY` | Claude API (모델 비교 측정·Claude 경로) | 측정 시 |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | 텔레그램 발송 | ✅ (없으면 발송 건너뜀) |
 
