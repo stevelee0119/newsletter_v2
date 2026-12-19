@@ -83,6 +83,8 @@ def parse_items(items: list[dict], keyword: str, category: str, since: datetime,
                 "keyword": keyword,
                 "category": category,
                 "via": "naver",
+                # 네이버가 기사를 받은 시각. 원문 페이지에서 발행 시각을 못 읽을 때 신선도 재검증의 마지막 신호로 쓴다
+                "naver_published": pub.isoformat(),
             }
         )
     return out, reached_old

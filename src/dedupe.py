@@ -216,7 +216,11 @@ def _published_hint(a: dict) -> str | None:
     if dt is not None:
         return dt.astimezone(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M")
     d = a.get("page_published_date")
-    return d.isoformat() if d is not None else None
+    if d is not None:
+        return d.isoformat()
+    if a.get("naver_published"):
+        return a["naver_published"][:16].replace("T", " ")
+    return None
 
 
 def gemini_content_dedupe(articles: list[dict], config: dict, stats: dict | None = None) -> list[dict]:

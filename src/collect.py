@@ -24,6 +24,15 @@ log = logging.getLogger(__name__)
 
 # trafilatura(lxml C 바인딩) 멀티스레드 동시 메모리 해제 충돌(SIGABRT) 방지용 락
 _trafilatura_lock = threading.Lock()
+# 원문 페이지 요청 결과(호스트, HTTP 상태) 집계 — 실행 서버에서 막히는 매체를 로그로 확인하기 위함
+_page_status_lock = threading.Lock()
+_page_status: dict[tuple[str, str], int] = {}
+
+
+def _note_page_status(url: str, status: str) -> None:
+    host = urllib.parse.urlsplit(url).netloc
+    with _page_status_lock:
+        _page_status[(host, status)] = _page_status.get((host, status), 0) + 1
 
 # news.google.com 공용 러너 IP 429(Too Many Requests) 방지용 동시성·속도 제어
 _GOOGLE_RSS_WORKERS = 4
@@ -323,11 +332,13 @@ def _fetch_page_info(url: str) -> tuple[datetime | None, str | None, object]:
     """
     try:
         resp = requests.get(url, headers=HEADERS, timeout=12)
+        _note_page_status(url, str(resp.status_code))
         # charset 헤더 없는 EUC-KR 페이지가 ISO-8859-1로 해석돼 한글(입력·등록 표기, 본문)이 깨지는 것 방지
         if (resp.encoding or "").lower() in ("iso-8859-1", "latin-1") and resp.apparent_encoding:
             resp.encoding = resp.apparent_encoding
         html = resp.text
-    except Exception:
+    except Exception as e:
+        _note_page_status(url, type(e).__name__)
         return None, None, None
 
     published, published_date = _extract_published(html, url)
@@ -633,11 +644,23 @@ def resolve_links(articles: list[dict], max_workers: int = _GOOGLE_RESOLVE_WORKE
         # 원문 URL 복원 성공 시 실제 발행 시각과 본문 추출 (이미 추출된 경우 생략)
         if "news.google.com" not in article["link"] and "page_published" not in article:
             published, full_text, published_date = _fetch_page_info(article["link"])
+            # 네이버 검색 결과는 n.news.naver.com 링크라 실행 서버에서 그 페이지를 못 읽으면(2026-12-19 실측
+            # 144건) 언론사 원문 링크로 한 번 더 읽는다. 링크는 네이버 것을 유지한다
+            original = article.get("original_link")
+            if original and original != article["link"] and (
+                (published is None and published_date is None) or not full_text
+            ):
+                o_published, o_text, o_date = _fetch_page_info(original)
+                if published is None and published_date is None:
+                    published, published_date = o_published, o_date
+                full_text = full_text or o_text
             article["page_published"] = published
             article["page_published_date"] = published_date
             if full_text:
                 article["full_text"] = full_text
 
+    with _page_status_lock:
+        _page_status.clear()
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         list(pool.map(_resolve, articles))
 
@@ -653,6 +676,11 @@ def resolve_links(articles: list[dict], max_workers: int = _GOOGLE_RESOLVE_WORKE
         recovered = len(remaining) - sum(1 for a in remaining if "news.google.com" in a["link"])
         if recovered:
             log.info("구글 뉴스 링크 2차 재시도로 %d/%d건 추가 복원 완료", recovered, len(remaining))
+
+    with _page_status_lock:
+        failed = sorted(((n, h, s) for (h, s), n in _page_status.items() if s != "200"), reverse=True)
+    if failed:
+        log.info("원문 페이지 요청 실패(건수 호스트 상태): %s", ", ".join(f"{n} {h} {s}" for n, h, s in failed[:8]))
 
     unresolved = sum(1 for a in articles if "news.google.com" in a["link"])
     if unresolved:
@@ -677,7 +705,8 @@ def filter_resolved_freshness(
     판정 순서:
       (1) page_published(원문 메타·JSON 발행 시각) — now-lookback 이전이면 제외.
       (2) page_published_date(원문의 날짜만 있는 값) — now-lookback이 속한 KST 날짜보다 앞이면 제외.
-      (2') 그것도 없으면 URL 발행일 — 위 날짜에서 하루 더 여유(실제 게재보다 앞설 수 있음).
+      (2') 그것도 없고 네이버 검색 API로 들어온 기사면 네이버 등록 시각(naver_published) — (1)과 같은 기준.
+      (2'') 그것도 없으면 URL 발행일 — 위 날짜에서 하루 더 여유(실제 게재보다 앞설 수 있음).
       (3) 셋 다 없으면 '미확인' — drop_unverified=True면 제외(fail-closed), 아니면 유지.
     defer_unresolved=True면 링크가 아직 news.google.com(원문 미복원)인 미확인 기사는
     원문 매체를 알 수 없으므로 제외를 미루고 유지한다(최종 복원 재시도 후 다시 판정).
@@ -709,6 +738,20 @@ def filter_resolved_freshness(
             continue
 
         day, basis, limit = a.get("page_published_date"), "페이지 발행일", cutoff_date
+        if day is None and a.get("naver_published"):
+            try:
+                naver_dt = datetime.fromisoformat(a["naver_published"]).astimezone(timezone.utc)
+            except (TypeError, ValueError):
+                naver_dt = None
+            if naver_dt is not None:
+                if naver_dt < strict_cutoff:
+                    log.warning(
+                        "발행일 재검증에서 제외 (%s, %s): 네이버 등록시각=%s",
+                        a["title"][:40], a.get("source"), naver_dt.isoformat(),
+                    )
+                    continue
+                kept.append(a)
+                continue
         if day is None:
             day, basis, limit = _url_published_date(a["link"], today), "URL 발행일", url_cutoff_date
         if day is not None:
