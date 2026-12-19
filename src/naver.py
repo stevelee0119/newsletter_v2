@@ -5,12 +5,15 @@
 빠짐없이 훑기에 유리하다. NAVER_CLIENT_ID·NAVER_CLIENT_SECRET 환경변수(GitHub Secret)가 없으면
 아무것도 하지 않는다(그레이스풀 스킵).
 
-API: GET https://openapi.naver.com/v1/search/news.json
-  헤더 X-Naver-Client-Id / X-Naver-Client-Secret, 인자 query·display(≤100)·start(≤1000)·sort(sim|date)
+API(2026-12-19 이관): GET https://naverapihub.apigw.ntruss.com/search/v1/news — NAVER API HUB(네이버 클라우드
+  플랫폼). 네이버 개발자센터(openapi.naver.com) 검색 API는 2026-07-31부터 신규 신청이 막혀 API HUB로 옮겼다
+  (공지 https://developers.naver.com/notice/article/32530).
+  헤더 X-NCP-APIGW-API-KEY-ID(Client ID) / X-NCP-APIGW-API-KEY(Client Secret),
+  인자 query·display(≤100)·start(≤1000)·sort(sim|date)
   응답 items[]: title(<b> 강조 태그 포함)·originallink(언론사 원문)·link(네이버 제휴 매체면
   n.news.naver.com 기사, 아니면 원문과 같음)·description·pubDate(RFC 822, +0900). 언론사 이름 필드는 없다 —
   원문 도메인을 config media_domains로 언론사 이름에 대응시킨다(대응 못 하면 주요 매체 필터에서 빠짐).
-  하루 호출 한도 25,000회.
+  하루 호출 한도 25,000회(월 775,000회).
 """
 
 from __future__ import annotations
@@ -28,11 +31,16 @@ import requests
 
 log = logging.getLogger(__name__)
 
-API_URL = "https://openapi.naver.com/v1/search/news.json"
+API_URL = "https://naverapihub.apigw.ntruss.com/search/v1/news"
 _DISPLAY = 100
 _MAX_START = 1000
 _WORKERS = 4
 _TAG_RE = re.compile(r"<[^>]+>")
+
+
+def auth_headers(cid: str, secret: str) -> dict:
+    """NAVER API HUB 인증 헤더."""
+    return {"X-NCP-APIGW-API-KEY-ID": cid, "X-NCP-APIGW-API-KEY": secret}
 
 
 def _clean(text: str) -> str:
@@ -125,7 +133,7 @@ def collect_naver(config: dict, since: datetime) -> list[dict]:
     max_pages = max(1, min(int(opts.get("max_pages", 5)), _MAX_START // _DISPLAY))
     jobs = [(kw, cat) for cat, kws in config["keywords"].items() for kw in kws]
     session = requests.Session()
-    session.headers.update({"X-Naver-Client-Id": cid, "X-Naver-Client-Secret": secret})
+    session.headers.update(auth_headers(cid, secret))
 
     results: list[dict] = []
     with ThreadPoolExecutor(max_workers=_WORKERS) as pool:

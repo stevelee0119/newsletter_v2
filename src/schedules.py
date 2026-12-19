@@ -65,13 +65,13 @@ def _naver_candidates(spec: dict, since: datetime, resolver) -> list[dict]:
     cid, secret = os.environ.get("NAVER_CLIENT_ID"), os.environ.get("NAVER_CLIENT_SECRET")
     if not (cid and secret):
         return []
-    from .naver import API_URL, parse_items
+    from .naver import API_URL, auth_headers, parse_items
 
     try:
         resp = requests.get(
             API_URL,
             params={"query": spec["query"].replace('"', ""), "display": 50, "sort": "date"},
-            headers={"X-Naver-Client-Id": cid, "X-Naver-Client-Secret": secret},
+            headers=auth_headers(cid, secret),
             timeout=15,
         )
         resp.raise_for_status()
