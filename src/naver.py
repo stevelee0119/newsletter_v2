@@ -23,6 +23,7 @@ import html
 import logging
 import os
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -90,11 +91,38 @@ def parse_items(items: list[dict], keyword: str, category: str, since: datetime,
     return out, reached_old
 
 
-def _search(session: requests.Session, keyword: str, category: str, since: datetime, resolver, max_pages: int) -> list[dict]:
+class _Breaker:
+    """연속 실패 차단기 — API가 멈추거나 계속 거부하면 남은 키워드 요청을 내지 않는다.
+
+    키워드 160여 개가 요청마다 15초 시간 초과를 3회씩 겪으면 수집이 30분 넘게 늦어진다(Sourcery PR #11 지적).
+    요청 실패가 limit번 연달아 나면 열려서, 이후 요청은 바로 건너뛰고 RSS 결과로만 진행한다. 성공하면 0으로 되돌린다.
+    """
+
+    def __init__(self, limit: int):
+        self.limit = max(1, limit)
+        self._fails = 0
+        self._lock = threading.Lock()
+        self.open = False
+
+    def record(self, ok: bool) -> None:
+        with self._lock:
+            if ok:
+                self._fails = 0
+                return
+            self._fails += 1
+            if not self.open and self._fails >= self.limit:
+                self.open = True
+                log.warning("네이버 검색 요청 %d번 연속 실패 — 남은 키워드 요청을 건너뜀", self._fails)
+
+
+def _search(
+    session: requests.Session, keyword: str, category: str, since: datetime, resolver, max_pages: int,
+    breaker: _Breaker | None = None,
+) -> list[dict]:
     results: list[dict] = []
     for page in range(max_pages):
         start = 1 + page * _DISPLAY
-        if start > _MAX_START:
+        if start > _MAX_START or (breaker is not None and breaker.open):
             break
         params = {"query": keyword, "display": _DISPLAY, "start": start, "sort": "date"}
         resp = None
@@ -106,7 +134,11 @@ def _search(session: requests.Session, keyword: str, category: str, since: datet
                 resp = None
             if resp is not None and resp.status_code not in (429, 500, 502, 503, 504):
                 break
+            if breaker is not None and breaker.open:
+                break
             time.sleep(1.0 * (attempt + 1))
+        if breaker is not None:
+            breaker.record(resp is not None and resp.status_code == 200)
         if resp is None or resp.status_code != 200:
             code = resp.status_code if resp is not None else "연결 실패"
             body = resp.text[:200] if resp is not None else ""
@@ -137,9 +169,10 @@ def collect_naver(config: dict, since: datetime) -> list[dict]:
     session = requests.Session()
     session.headers.update(auth_headers(cid, secret))
 
+    breaker = _Breaker(int(opts.get("max_consecutive_failures", 8)))
     results: list[dict] = []
     with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
-        for arts in pool.map(lambda j: _search(session, j[0], j[1], since, resolver, max_pages), jobs):
+        for arts in pool.map(lambda j: _search(session, j[0], j[1], since, resolver, max_pages, breaker), jobs):
             results.extend(arts)
     log.info("네이버 뉴스 검색: %d건 (키워드 %d개)", len(results), len(jobs))
     return results

@@ -383,8 +383,14 @@ def final_duplicate_check(sections: dict[str, list[dict]], config: dict) -> dict
         log.warning("최종 중복 점검 실패(건너뜀): %s", e)
         return sections
 
+    groups = result.get("duplicate_groups") if isinstance(result, dict) else None
+    if not isinstance(groups, list):
+        log.warning("최종 중복 점검 응답 형식 이상(건너뜀): duplicate_groups=%r", type(groups).__name__)
+        return sections
     drop: set[int] = set()
-    for group in result.get("duplicate_groups", []):
+    for group in groups:
+        if not isinstance(group, list):
+            continue
         valid = sorted({i for i in group if isinstance(i, int) and 0 <= i < len(flat)})
         if len(valid) < 2:
             continue
