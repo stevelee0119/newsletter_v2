@@ -32,6 +32,16 @@ def _subsection(label: str, articles: list[dict], config: dict | None = None) ->
     return [f"[{label}]", *_bullets(articles, config)]
 
 
+def _join_subsections(parts: list[list[str]]) -> list[str]:
+    """소제목 묶음 사이에 빈 줄 1개 — 수작업본처럼 소제목 기사가 끝나면 한 칸 띄운다."""
+    out: list[str] = []
+    for part in (p for p in parts if p):
+        if out:
+            out.append("")
+        out.extend(part)
+    return out
+
+
 def frontpage_lines(frontpages: dict | None, number: str = "7️⃣") -> list[str]:
     """조간 1면 톱 섹션(기본 7️⃣). 수집하지 못한 신문은 추측 없이 '확인 못 함'."""
     if frontpages is None:
@@ -84,39 +94,44 @@ def format_newsletter(
     번호는 실제로 실린 섹션 순서대로 매긴다(평석·칼럼 섹션이 비면 생략하고 뒤 번호를 당김).
     schedules: schedules.fetch_schedules 결과(오늘의 주요 일정), frontpages: 조간 1면 톱.
     """
-    blocks: list[tuple[str, list[str]]] = []
+    # (제목, 본문, 제목 다음 빈 줄 여부) — 수작업본은 특검·국방·법조·일정 섹션 제목 뒤에만 한 칸 띄운다.
+    blocks: list[tuple[str, list[str], bool]] = []
 
     def bullets_or_none(key: str) -> list[str]:
         return _bullets(sections.get(key) or [], config) or ["• (해당 기사 없음)"]
 
-    blocks.append(("특검 분야", bullets_or_none("special_counsel")))
-    defense = [
-        *_subsection("국방 일반", sections.get("defense_general", []), config),
-        *_subsection("북한·한미동맹", sections.get("defense_nk_alliance", []), config),
-        *_subsection("방산·미래전 등", sections.get("defense_industry", []), config),
-        *_subsection("국제·국제법 등", sections.get("defense_intl_law", []), config),
-    ]
-    blocks.append(("국방·군 법무 분야", defense or ["• (해당 기사 없음)"]))
-    law = [
-        *_subsection("국회·정부", sections.get("law_assembly_gov", []), config),
-        *_subsection("법조 일반", sections.get("law_general", []), config),
-        *_subsection("사법기관", sections.get("law_judiciary", []), config),
-        *_subsection("수사기관", sections.get("law_investigation", []), config),
-    ]
-    blocks.append(("법조·공직·사법·수사기관", law or ["• (해당 기사 없음)"]))
+    blocks.append(("특검 분야", bullets_or_none("special_counsel"), True))
+    defense = _join_subsections([
+        _subsection("국방 일반", sections.get("defense_general", []), config),
+        _subsection("북한·한미동맹", sections.get("defense_nk_alliance", []), config),
+        _subsection("방산·미래전 등", sections.get("defense_industry", []), config),
+        _subsection("국제·국제법 등", sections.get("defense_intl_law", []), config),
+    ])
+    blocks.append(("국방·군 법무 분야", defense or ["• (해당 기사 없음)"], True))
+    law = _join_subsections([
+        _subsection("국회·정부", sections.get("law_assembly_gov", []), config),
+        _subsection("법조 일반", sections.get("law_general", []), config),
+        _subsection("사법기관", sections.get("law_judiciary", []), config),
+        _subsection("수사기관", sections.get("law_investigation", []), config),
+    ])
+    blocks.append(("법조·공직·사법·수사기관", law or ["• (해당 기사 없음)"], True))
     if sections.get("law_commentary"):
-        blocks.append(("🖋️ 법조 관련 평석, 칼럼 등", _bullets(sections["law_commentary"], config)))
-    blocks.append(("⚖️ 오늘의 주요 판결", bullets_or_none("rulings")))
-    blocks.append(("🗓️ 오늘의 주요 일정 종합", schedule_lines(schedules, config)))
-
-    out: list[str] = [f"🗞️ [{_header_date(now)} 국방·법무 주요 뉴스 브리핑] 🗞️", ""]
-    for n, (title, lines) in enumerate(blocks):
-        out.append(f"{_NUMBERS[n]} {title}")
-        out.extend(lines)
-        out.append("")
+        blocks.append(("🖋️ 법조 관련 평석, 칼럼 등", _bullets(sections["law_commentary"], config), False))
+    blocks.append(("⚖️ 오늘의 주요 판결", bullets_or_none("rulings"), False))
+    blocks.append(("🗓️ 오늘의 주요 일정 종합", schedule_lines(schedules, config), True))
     fp = frontpage_lines(frontpages, _NUMBERS[len(blocks)])
     if fp:
-        out.extend(fp)
-        out.append("")
+        blocks.append((fp[0].split(" ", 1)[1], fp[1:], True))
+
+    # 대제목(1️⃣…) 섹션이 끝나면 빈 줄 2개, 소제목([국방 일반] 등)이 끝나면 1개 — 수작업본 간격.
+    out: list[str] = [f"🗞️ [{_header_date(now)} 국방·법무 주요 뉴스 브리핑] 🗞️", ""]
+    for n, (title, lines, gap_after_title) in enumerate(blocks):
+        if n:
+            out.extend(["", ""])
+        out.append(f"{_NUMBERS[n]} {title}")
+        if gap_after_title:
+            out.append("")
+        out.extend(lines)
+    out.append("")
     out.append("//끝//")
     return "\n".join(out).strip() + "\n"

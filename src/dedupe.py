@@ -330,3 +330,76 @@ def gemini_content_dedupe(articles: list[dict], config: dict, stats: dict | None
     if drop:
         log.info("Gemini 2단계 필터(중복+과거 기사): %d건 -> %d건", len(articles), len(kept))
     return kept
+
+
+def final_duplicate_check(sections: dict[str, list[dict]], config: dict) -> dict[str, list[dict]]:
+    """최종 선정본 중복 점검 — 섹션 정원이 없어 수록 기사가 늘어도 같은 사건은 1건만 남긴다(2026-12-19 사용자 지시).
+
+    3단계 분류 지시문에도 같은 규칙이 있지만, 한 번의 호출에서 수백 건을 다루다 보면 섹션을 달리해
+    같은 사건이 두 번 실리는 경우가 남을 수 있다. 선정된 기사만(수십 건) Gemini에 다시 보여 같은 특정
+    사건을 다룬 묶음을 받아, 각 묶음에서 섹션 순서·섹션 안 중요도 순으로 가장 앞선 기사만 남긴다.
+    GEMINI_API_KEY가 없거나 호출이 실패하면 그대로 둔다(그레이스풀 스킵). config final_duplicate_check: false로 끈다.
+    """
+    flat = [(key, a) for key, arts in sections.items() for a in arts]
+    if config.get("final_duplicate_check", True) is False or len(flat) < 2:
+        return sections
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key:
+        log.info("Gemini API 키 없음 — 최종 중복 점검 건너뜀")
+        return sections
+    try:
+        from google import genai
+    except ImportError:
+        log.warning("google-genai 패키지 미설치 — 최종 중복 점검 건너뜀")
+        return sections
+
+    payload = [
+        {"id": i, "section": key, "title": a["title"], "source": a.get("source"), "content": _content_excerpt(a)[:500]}
+        for i, (key, a) in enumerate(flat)
+    ]
+    prompt = (
+        "다음은 오늘 국방·법무 뉴스레터에 실릴 최종 기사 목록이다(id, 섹션, 제목, 언론사, 본문 발췌).\n"
+        "섹션이 서로 달라도 같은 특정 사건·발표·판결·인사를 다룬 기사들을 찾아 id로 묶어라. 같은 사건의 다른 "
+        "측면(예: '○○ 소환'과 '○○ 출석')이나 다른 매체의 같은 보도도 같은 묶음이다. 단, 같은 사건의 서로 다른 "
+        "단계가 각각 새 사실을 담은 독립 기사(예: 한 사건의 '기소'와 별개 인물의 '선고')이거나, 주제 범주만 같은 "
+        "서로 다른 사건(예: 서로 다른 두 특검 수사)은 묶지 마라. 확신이 없으면 묶지 마라.\n\n"
+        f"기사 목록:\n{json.dumps(payload, ensure_ascii=False)}"
+    )
+    schema = {
+        "type": "object",
+        "properties": {"duplicate_groups": {"type": "array", "items": {"type": "array", "items": {"type": "integer"}}}},
+        "required": ["duplicate_groups"],
+    }
+    model = config.get("gemini_model", "gemini-3.5-flash")
+    try:
+        client = genai.Client(api_key=api_key)
+        response = client.models.generate_content(
+            model=model,
+            contents=prompt,
+            config={"response_mime_type": "application/json", "response_json_schema": schema},
+        )
+        result = json.loads(response.text)
+    except Exception as e:
+        log.warning("최종 중복 점검 실패(건너뜀): %s", e)
+        return sections
+
+    drop: set[int] = set()
+    for group in result.get("duplicate_groups", []):
+        valid = sorted({i for i in group if isinstance(i, int) and 0 <= i < len(flat)})
+        if len(valid) < 2:
+            continue
+        keep = valid[0]  # 섹션 순서·섹션 안 중요도 순으로 가장 앞선 기사
+        for i in valid[1:]:
+            if i not in drop:
+                drop.add(i)
+                log.info("최종 중복 점검으로 제외: %s (남김: %s)", flat[i][1]["title"][:40], flat[keep][1]["title"][:40])
+    if not drop:
+        log.info("최종 중복 점검: 중복 없음 (%d건)", len(flat))
+        return sections
+    out: dict[str, list[dict]] = {key: [] for key in sections}
+    for i, (key, a) in enumerate(flat):
+        if i not in drop:
+            out[key].append(a)
+    log.info("최종 중복 점검: %d건 -> %d건", len(flat), len(flat) - len(drop))
+    return out
+

@@ -84,7 +84,7 @@ SYSTEM_PROMPT = """당신은 국방·법무 분야 일간 뉴스 브리핑의 �
    "오늘 첫 회의"), 제도·인사·판결의 법적 쟁점을 짚는 분석·해설·연재 기사(예: 군사 전문기자 연재),
    전국 단위 주요 일간지·통신사 기사. 같은 사건이면 종합·분석 기사를 속보 단신보다 우선한다.
 7. 섹션 내 순서는 중요도(법적·정책적 파급력, 군 법무·법조 독자 관련성) 순으로 정렬한다.
-8. 섹션별 최대 기사 수: {limits}
+8. {limits}
 9. rulings(오늘의 주요 판결)는 법리·양형 판단이 드러난 구체적 판결·결정만 고른다(군 관련 판결,
    대법원 법리 판단, 증거능력·양형 쟁점 등). 내란·계엄·특검 사건 재판은 special_counsel로,
    법원·헌재의 조직·인사·일정은 law_judiciary로, 수사기관 동향은 law_investigation으로 보낸다.
@@ -155,8 +155,19 @@ def _payload(candidates: list[dict]) -> list[dict]:
     ]
 
 
+def _limits_rule(limits: dict) -> str:
+    """규칙 8 문구. 상한이 없으면(2026-12-19 사용자 지시) 기준에 맞는 기사를 모두 싣게 한다."""
+    capped = {k: v for k, v in (limits or {}).items() if v}
+    if capped:
+        return "섹션별 최대 기사 수: " + json.dumps(capped, ensure_ascii=False)
+    return ("섹션별 기사 수 상한은 없다. 섹션 정의와 위 규칙(독자 관련성·중복·과거 기사)을 통과한 기사는 "
+            "수와 관계없이 모두 싣고, 통과하지 못한 기사는 섹션이 비더라도 싣지 않는다. 상한이 없어도 규칙 2(같은 사건은 "
+            "1건만)는 섹션을 가리지 않고 엄격히 적용한다 — 출력 전에 전체 선정 기사를 다시 훑어 섹션을 달리해 같은 사건이 "
+            "두 번 실리지 않았는지 확인하라.")
+
+
 def _system(limits: dict) -> str:
-    return SYSTEM_PROMPT.format(section_desc=SECTION_DESC, limits=json.dumps(limits, ensure_ascii=False))
+    return SYSTEM_PROMPT.format(section_desc=SECTION_DESC, limits=_limits_rule(limits))
 
 
 def classify(
