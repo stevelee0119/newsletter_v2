@@ -26,6 +26,7 @@ import yaml
 from .classify import classify
 from .collect import collect_all, filter_previously_sent, filter_resolved_freshness, resolve_links
 from .dedupe import dedupe, final_duplicate_check, gemini_content_dedupe
+from .dynamic import expand as expand_dynamic
 from .deliver import deliver
 from .format_newsletter import format_newsletter, frontpage_lines
 from .frontpage import fetch_frontpages
@@ -79,6 +80,11 @@ def generate(force: bool = False) -> bool:
     articles = collect_all(config)
     if not articles:
         raise RuntimeError("수집된 기사가 없습니다 — RSS 접근을 확인하세요")
+    # 2차 동적 검색: 많이 보도된 사건의 핵심어로 한 번 더 검색(설정 키워드 밖 관련 기사 보강, 실패해도 계속)
+    try:
+        articles = articles + expand_dynamic(articles, config)
+    except Exception as e:
+        log.warning("2차 동적 검색 실패(건너뜀): %s", e)
 
     candidates = dedupe(articles, config)
     log.info("원문 링크 복원 및 본문 수집 중 (%d건)", len(candidates))

@@ -259,6 +259,15 @@ section_limits: {}
 # 같은 사건 기사를 뺀다(2026-12-19 사용자 지시). 키가 없거나 실패하면 건너뜀. false면 끔.
 final_duplicate_check: true
 
+# 2차 동적 검색(2026-12-19 사용자 지시): 1차 수집분에서 보도 매체 수(coverage)가 min_coverage 이상인 사건 중
+# 상위 top_clusters개의 대표 제목을 Gemini(gemini_model)에 보여 그날 사건별 검색어(최대 max_queries개)를 받고,
+# 구글 RSS·네이버(키 있을 때)로 한 번 더 수집한다. 설정 키워드에 없는 관련 기사를 보태는 용도. 키 없으면 건너뜀.
+dynamic_search:
+  enabled: true
+  top_clusters: 40
+  max_queries: 10
+  min_coverage: 3
+
 # 최근 N일치 발송본의 기사 제목을 3단계 분류에 넘겨, 새 진전 없는 같은 사건 재보도를 빼게 한다. 0이면 끔.
 history_context_days: 2
 
