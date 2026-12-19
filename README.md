@@ -29,6 +29,7 @@
      └ 기발송 URL 제외 + 24시간 초과 기사·발행일 표기 없는 매체 기사 제외(분류 전)
   → 4. gemini dedupe: (선택) 본문 기반 중복 묶기 + 과거 기사 판단
   → 5. classify     : Gemini 4 Neon 1회 호출 (섹션 분류 + 중복/과거 기사·최근 2일 발송본 재보도 최종 확인 + 중요도 정렬), 일시 오류는 같은 모델로 재시도·대체 없음
+     └ 최종 중복 점검: 선정 기사만 Gemini로 다시 확인해 섹션을 달리한 같은 사건 기사 제거(키 없으면 건너뜀)
      └ 최종 선정 기사 발행 시각 재검증(발행일 확인 불가 기사 제외)
   → 6. frontpage    : 네이버 신문보기에서 10개 조간 A1면 첫 기사 수집(약 3초, 실패해도 계속)
      └ schedules    : 정형 일정 기사(뉴시스·뉴스1·경향 등) 검색(실패해도 계속)
@@ -101,6 +102,7 @@ python -m src.main run
 | `classify_provider` / `gemini_classify_model` / `gemini_classify_thinking_level` | 3단계 분류 공급자. 현재 `gemini` + `gemini-4-neon` + `MEDIUM`(2026-12-12 실측 후 전환). `anthropic`이면 `model`(Claude) 사용 |
 | `classify_fallback` / `gemini_classify_attempts` | 현재 `false` / `3` — Neon이 429·5xx·응답 이상이면 같은 모델로 최대 3회(15초·30초 간격) 시도하고, 그래도 실패하면 Claude로 대체하지 않고 워크플로를 실패시켜 GitHub 알림으로 드러냄. `true`면 실패 시 `model`(Claude)로 대체 |
 | `gemini_content_filter` | (선택) `false`이면 2단계 Gemini 콘텐츠 필터를 생략(3단계가 같은 판단 수행). 기본 `true` |
+| `final_duplicate_check` | (선택) 분류 뒤 선정 기사만 Gemini로 다시 확인해 섹션을 달리한 같은 사건 기사를 뺀다(기본 `true`, 키 없으면 건너뜀) |
 | `gemini_model` | 2단계 콘텐츠 필터에 사용할 Gemini 모델 (현재 `gemini-4-hydrogen` — 2026-12-12 flash에서 전환, 최근 기사를 과거로 잘못 빼는 오판 감소. `GEMINI_API_KEY` 미설정 시 건너뜀). 실행 로그에 토큰 사용량(in/out/thinking)을 남김 |
 | `lookback_hours` | 수집 시효 — 발송 시각 기준 몇 시간 이내 기사만 포함 (기본 24) |
 | `freshness_drop_unverified` | 원문·URL 어디서도 발행일을 확인 못 한 기사(날짜 표기 없는 매체 등) 제외 — 분류 전부터 적용 (기본 `true`, `false`면 통과) |

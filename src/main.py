@@ -25,7 +25,7 @@ import yaml
 
 from .classify import classify
 from .collect import collect_all, filter_previously_sent, filter_resolved_freshness, resolve_links
-from .dedupe import dedupe, gemini_content_dedupe
+from .dedupe import dedupe, final_duplicate_check, gemini_content_dedupe
 from .deliver import deliver
 from .format_newsletter import format_newsletter, frontpage_lines
 from .frontpage import fetch_frontpages
@@ -102,6 +102,8 @@ def generate(force: bool = False) -> bool:
     recent = _recent_titles(archive.name, int(config.get("history_context_days", 2)))
     # daily_summary는 현재 발송본에 쓰지 않음
     sections, _daily_summary = classify(candidates, config, recent_titles=recent)
+    # 섹션 정원이 없어도 같은 사건은 1건만(2026-12-19 사용자 지시) — 선정본만 다시 점검
+    sections = final_duplicate_check(sections, config)
 
     selected = [a for arts in sections.values() for a in arts]
     log.info("최종 선정: %d건", len(selected))

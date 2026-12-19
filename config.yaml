@@ -255,6 +255,10 @@ dedupe_distinctive_max_df: 0
 # 기준): 특검 5, 국방 일반 6, 북한·한미 4, 방산 4, 국제 4, 국회·정부 4, 법조 일반 4, 사법 5, 수사 8, 평석 3, 판결 3.
 section_limits: {}
 
+# 섹션 정원이 없어도 같은 사건은 1건만 — 분류 뒤 선정 기사만 Gemini(gemini_model)로 다시 보여 섹션을 달리한
+# 같은 사건 기사를 뺀다(2026-12-19 사용자 지시). 키가 없거나 실패하면 건너뜀. false면 끔.
+final_duplicate_check: true
+
 # 최근 N일치 발송본의 기사 제목을 3단계 분류에 넘겨, 새 진전 없는 같은 사건 재보도를 빼게 한다. 0이면 끔.
 history_context_days: 2
 
