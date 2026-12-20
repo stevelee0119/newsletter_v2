@@ -54,6 +54,8 @@ def _feed_candidates(spec: dict, since: datetime, resolver) -> list[dict]:
                 pub = email.utils.parsedate_to_datetime(item.findtext("pubDate") or "")
             except (TypeError, ValueError):
                 continue
+            if pub.tzinfo is None:  # '-0000' 등 시간대 없는 표기 — UTC로 보고 비교(TypeError로 일정 전체 유실 방지)
+                pub = pub.replace(tzinfo=timezone.utc)
             if not title or not link or pub < since:
                 continue
             out.append({"title": title, "link": link, "source": resolver.from_url(link) or "",

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -50,15 +51,35 @@ def _archive_path(now: datetime) -> Path:
     return ARCHIVE_DIR / f"{now.strftime('%Y-%m-%d')}.md"
 
 
+# 기사 줄이 아닌 '• ' 줄: 일정·고정 링크('• 라벨 : 링크'·'• 라벨 : 확인 못 함'), 1면 톱('• 신문명 | 제목'), 안내문('• (…')
+_NON_ARTICLE_LINE = re.compile(r" : (?:https?://\S+|확인 못 함)\s*$|^• [^\s|]+ \| |^• \(")
+
+
 def _recent_titles(today_name: str, days: int) -> list[str]:
-    """최근 days일치 발송본(당일 파일 제외)의 기사 제목 — 3단계 분류의 재보도 판단용(규칙 5)."""
+    """최근 days일(달력 기준, 당일 파일 제외) 발송본의 기사 제목 — 3단계 분류의 재보도 판단용(규칙 5).
+
+    생성이 며칠 빠져도 더 오래된 호를 끌어오지 않도록 파일 개수가 아니라 날짜로 거른다. 제목에 ' : '나 '|'가
+    들어간 기사도 남기도록 일정·1면 톱 줄은 형식으로 가려낸다(Sourcery PR #10 지적).
+    """
     if days <= 0 or not ARCHIVE_DIR.exists():
         return []
-    files = sorted(p for p in ARCHIVE_DIR.glob("*.md") if p.name != today_name)[-days:]
+    try:
+        today = datetime.strptime(Path(today_name).stem, "%Y-%m-%d").date()
+    except ValueError:
+        return []
+    start = today - timedelta(days=days)
+    files = []
+    for p in ARCHIVE_DIR.glob("*.md"):
+        try:
+            d = datetime.strptime(p.stem, "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if start <= d < today:
+            files.append(p)
     titles = []
-    for p in files:
+    for p in sorted(files):
         for line in p.read_text(encoding="utf-8").splitlines():
-            if line.startswith("• ") and "|" not in line and " : " not in line:  # 1면 톱·일정 줄 제외
+            if line.startswith("• ") and not _NON_ARTICLE_LINE.search(line):
                 titles.append(line[2:].strip())
     return titles
 
