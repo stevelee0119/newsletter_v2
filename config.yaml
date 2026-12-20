@@ -424,9 +424,12 @@ split_saturated_queries: true
 # 네이버 뉴스 검색 API(선택) — NAVER_CLIENT_ID·NAVER_CLIENT_SECRET Secret이 있을 때만 동작.
 # 최신순(sort=date) 100건씩 수집 범위를 벗어날 때까지 max_pages쪽까지 넘긴다(키워드당 최대 100×max_pages건).
 # 네이버 제휴 매체는 n.news.naver.com 링크로 싣는다(변호사 수작업본과 같은 링크 체계). 키가 없으면 건너뜀.
+# max_consecutive_failures: 요청 실패(시간 초과·5xx·인증 오류 등)가 이만큼 연달아 나면 남은 키워드를 건너뛰고
+# RSS 결과로만 진행한다(API 장애로 수집이 수십 분 늦어지는 것 방지).
 naver_search:
   enabled: true
   max_pages: 5
+  max_consecutive_failures: 8
 
 # 6️⃣ 오늘의 주요 일정 종합 — 매일 같은 매체가 같은 제목 형식으로 내는 일정 기사를 LLM 없이 직접 찾는다.
 # query: 구글 뉴스 검색어, title: 제목 정규식({m}=월, {d}=일 숫자로 치환), sources: 허용 매체(앞일수록 우선),

@@ -30,8 +30,8 @@
      └ 기발송 URL 제외 + 24시간 초과 기사·발행일 표기 없는 매체 기사 제외(분류 전)
   → 4. gemini dedupe: (선택) 본문 기반 중복 묶기 + 과거 기사 판단
   → 5. classify     : Gemini 4 Neon 1회 호출 (섹션 분류 + 중복/과거 기사·최근 2일 발송본 재보도 최종 확인 + 중요도 정렬), 일시 오류는 같은 모델로 재시도·대체 없음
-     └ 최종 중복 점검: 선정 기사만 Gemini로 다시 확인해 섹션을 달리한 같은 사건 기사 제거(키 없으면 건너뜀)
      └ 최종 선정 기사 발행 시각 재검증(발행일 확인 불가 기사 제외)
+     └ 최종 중복 점검: 재검증을 통과한 기사만 Gemini로 다시 확인해 섹션을 달리한 같은 사건 기사 제거(키 없으면 건너뜀)
   → 6. frontpage    : 네이버 신문보기에서 10개 조간 A1면 첫 기사 수집(약 3초, 실패해도 계속)
      └ schedules    : 정형 일정 기사(뉴시스·뉴스1·경향 등) 검색(실패해도 계속)
   → 7. format       : 수작업본 포맷으로 조판 → newsletters/YYYY-MM-DD.md 커밋
@@ -112,7 +112,7 @@ python -m src.main run
 | `keywords` | 카테고리별 검색 키워드 목록 |
 | `split_saturated_queries` | 결과가 100건 상한에 걸린 키워드를 날짜별로 나눠 재검색 (기본 `true`) |
 | `dynamic_search` | 2차 동적 검색 — 많이 보도된 사건의 핵심어로 재검색(`enabled`, `top_clusters`, `max_queries`, `min_coverage`) |
-| `naver_search` | 네이버 뉴스 검색 API 사용 여부·키워드당 최대 쪽 수 (키가 없으면 자동 건너뜀) |
+| `naver_search` | 네이버 뉴스 검색 API 사용 여부·키워드당 최대 쪽 수·연속 실패 차단 횟수(`max_consecutive_failures`, 기본 8 — 넘으면 남은 키워드를 건너뜀) (키가 없으면 자동 건너뜀) |
 | `candidate_limits` | 1차 중복 제거 후 다음 단계에 넘길 카테고리별 후보 상한 (보도 매체 수 많은 순) |
 | `dedupe_threshold` | 제목 편집거리 유사도 임계값 (rapidfuzz, 0~100) |
 | `dedupe_overlap_threshold` / `dedupe_min_shared_tokens` | 핵심어 겹침 비율 기반 보조 중복 판단 |

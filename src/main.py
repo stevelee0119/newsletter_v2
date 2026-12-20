@@ -108,8 +108,6 @@ def generate(force: bool = False) -> bool:
     recent = _recent_titles(archive.name, int(config.get("history_context_days", 2)))
     # daily_summary는 현재 발송본에 쓰지 않음
     sections, _daily_summary = classify(candidates, config, recent_titles=recent)
-    # 섹션 정원이 없어도 같은 사건은 1건만(2026-12-19 사용자 지시) — 선정본만 다시 점검
-    sections = final_duplicate_check(sections, config)
 
     selected = [a for arts in sections.values() for a in arts]
     log.info("최종 선정: %d건", len(selected))
@@ -127,6 +125,11 @@ def generate(force: bool = False) -> bool:
     total_after = sum(len(arts) for arts in sections.values())
     if total_after != total_before:
         log.info("발행일 재검증으로 %d건 제외 (%d -> %d)", total_before - total_after, total_before, total_after)
+
+    # 섹션 정원이 없어도 같은 사건은 1건만(2026-12-19 사용자 지시) — 선정본만 다시 점검.
+    # 발행일 최종 재검증 뒤에 돌린다: 먼저 돌리면 남긴 기사가 재검증에서 빠질 때 같은 사건의
+    # 다른 매체 기사까지 이미 지워져 사건 전체가 누락된다.
+    sections = final_duplicate_check(sections, config)
 
     try:
         frontpages = fetch_frontpages(config, now)
