@@ -210,7 +210,7 @@ class MediaResolver:
                 return name
         return None
 
-    def canonical(self, source: str, link: str | None = None) -> str:
+    def canonical(self, source: str, link: str | None = None, source_url: str | None = None) -> str:
         s = (source or "").strip()
         if s in self.aliases:
             return self.aliases[s]
@@ -224,6 +224,12 @@ class MediaResolver:
             name = self.from_url(link)
             if name:
                 return name
+        # 구글 뉴스 RSS <source url="https://매체 홈"> — 별칭에 없는 출처 표기 변형이라도 매체 도메인으로 정규화
+        # (구글 링크는 도메인을 알 수 없어 위에서 건너뜀, Sourcery PR #10 지적)
+        if source_url:
+            name = self.from_url(source_url)
+            if name:
+                return name
         return s
 
     def allowed(self, source: str) -> bool:
@@ -235,7 +241,7 @@ class MediaResolver:
         """출처를 표준 이름으로 바꾸고 허용되지 않은 매체 기사를 뺀다."""
         kept, dropped = [], {}
         for a in articles:
-            a["source"] = self.canonical(a.get("source", ""), a.get("link"))
+            a["source"] = self.canonical(a.get("source", ""), a.get("link"), a.get("source_url"))
             if self.allowed(a["source"]):
                 kept.append(a)
             else:
@@ -394,6 +400,8 @@ def _fetch_keyword_once(
         title = (item.findtext("title") or "").strip()
         link = (item.findtext("link") or "").strip()
         source = (item.findtext("source") or "").strip()
+        source_el = item.find("source")
+        source_url = (source_el.get("url") or "").strip() if source_el is not None else ""
         desc = (item.findtext("description") or "").strip()
         pub = _parse_pubdate(item.findtext("pubDate"))
         if not title or not link:
@@ -406,6 +414,7 @@ def _fetch_keyword_once(
                 "title": _clean_title(title, source),
                 "link": link,
                 "source": source,
+                "source_url": source_url or None,
                 "description": re.sub(r"<[^>]+>", "", desc)[:300],
                 "published": pub.astimezone(KST).isoformat() if pub else None,
                 "keyword": keyword,

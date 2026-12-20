@@ -12,6 +12,11 @@ def _header_date(now: datetime) -> str:
     return f"'{now.year % 100}. {now.month}. {now.day}.({WEEKDAYS_KO[now.weekday()]})"
 
 
+def _one_line(text) -> str:
+    """외부 제목을 한 줄로 — 제목 속 줄바꿈·제어 공백이 가짜 항목 줄이나 링크 줄을 만들지 않게(Sourcery PR #10 지적)."""
+    return " ".join(str(text or "").split())
+
+
 def _source_label(a: dict, config: dict | None) -> str:
     src = a.get("source") or ""
     short = ((config or {}).get("media_short") or {}).get(src, src)
@@ -21,7 +26,7 @@ def _source_label(a: dict, config: dict | None) -> str:
 def _bullets(articles: list[dict], config: dict | None = None) -> list[str]:
     lines = []
     for a in articles:
-        lines.append(f"• {a['title']}{_source_label(a, config)}")
+        lines.append(f"• {_one_line(a['title'])}{_source_label(a, config)}")
         lines.append(a["link"])
     return lines
 
@@ -55,7 +60,7 @@ def frontpage_lines(frontpages: dict | None, number: str = "7️⃣") -> list[st
     else:
         for i in items:
             if i.get("title"):
-                out.append(f"• {i['name']} | {i['title']}")
+                out.append(f"• {i['name']} | {_one_line(i['title'])}")
                 if i.get("link"):
                     out.append(i["link"])
             else:
@@ -72,7 +77,7 @@ def schedule_lines(schedules: list[dict] | None, config: dict) -> list[str]:
     for s in schedules or []:
         if s.get("link"):
             if s.get("show_title") and s.get("title"):
-                out.append(f"• {s['title']} : {s['link']}")
+                out.append(f"• {_one_line(s['title'])} : {s['link']}")
             else:
                 out.append(f"• {s['label']}{_source_label(s, config)} : {s['link']}")
         else:

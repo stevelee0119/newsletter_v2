@@ -144,8 +144,12 @@ def _search(
             body = resp.text[:200] if resp is not None else ""
             log.warning("네이버 검색 실패 (%s, start=%d): %s %s", keyword, start, code, body)
             break
-        items = resp.json().get("items") or []
-        arts, reached_old = parse_items(items, keyword, category, since, resolver)
+        try:
+            items = resp.json().get("items") or []
+            arts, reached_old = parse_items(items, keyword, category, since, resolver)
+        except Exception as e:  # 한 키워드의 응답 이상이 다른 키워드 수집분까지 버리지 않게(Sourcery PR #10 지적)
+            log.warning("네이버 검색 응답 처리 실패 (%s, start=%d): %s", keyword, start, e)
+            break
         results.extend(arts)
         if reached_old or len(items) < _DISPLAY:
             break

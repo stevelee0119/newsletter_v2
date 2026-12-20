@@ -51,7 +51,7 @@
 - **2차 동적 검색(2026-12-19, `src/dynamic.py`)**: 사용자 지시("사전 설정된 키워드는 아니지만 관련된 기사를 추가로 반영"). 1차 수집분을 로컬 중복 제거해 보도 매체 수(coverage) `dynamic_search.min_coverage`(기본 3) 이상 사건 중 상위 `top_clusters`(40)개의 대표 제목을 `gemini_model`에 보여, 군 법무·법조 독자에게 중요한 사건별 검색어(2~4어절 사건 표현, 넓은 일반어 단독 금지, 기존 키워드와 같으면 제외)와 카테고리를 최대 `max_queries`(10)개 받는다. 이 검색어로 구글 RSS·네이버(키 있을 때)를 1차와 같은 방식으로 다시 수집해 합치고, 이후 단계는 1차 수집분과 똑같이 거친다. 검색어는 로그 `2차 동적 검색어 N개: …`로 남김. 키가 없거나 실패하면 건너뜀(그레이스풀 스킵). 네이버 데이터랩 검색어 트렌드 API는 검색어 묶음 단위·일 단위 상대값(최댓값 100)만 주고 새 이슈 발견(연관·급상승 검색어) 기능이 없어 기사 가중치로 쓰지 않음 — 기사 단위 중요도는 coverage가 대신함
 - **1차 시효 필터(수집 단계)**: 발송 시각 기준 24시간 이내에 작성(RSS `pubDate`)된 기사만 포함. 발행일을 확인할 수 없는 기사는 안전하게 제외
 - 병렬 수집(ThreadPoolExecutor, 4 workers + `news.google.com` 공유 동시성 4·최소 요청 간격 0.1초·`429`/`5xx` 지수 백오프 재시도 + 1차 실패 검색어 쿨다운 후 2차 재수집)
-- **주요 매체 한정(2026-12-18, `major_media_only: true`)**: `MediaResolver`가 출처 표기를 표준 이름으로 바꾼 뒤(`media_aliases`: "KBS 뉴스"→KBS, "Chosunbiz"→조선비즈 등 / 출처가 도메인이면 `media_domains`로) `media_rank` 목록(48개: 법률신문·국방일보, 통신 3사, 전국 일간지, 경제지, 방송사, 일부 시사·인터넷 매체)에 있는 매체 기사만 남긴다. 목록 밖의 해외(Vietnam.vn·미주중앙일보·Investing.com 등)·지역·소규모·채용공고성 매체는 모두 제외(12-19 실측: 8,027건 중 759개 매체 4,462건 제외 — 서울Pn 387·Vietnam.vn 384·로톡 214 등). `false`면 `source_blocklist`만 제외
+- **주요 매체 한정(2026-12-18, `major_media_only: true`)**: `MediaResolver`가 출처 표기를 표준 이름으로 바꾼 뒤(`media_aliases`: "KBS 뉴스"→KBS, "Chosunbiz"→조선비즈 등 / 출처가 도메인이면 `media_domains`로 / 그래도 모르는 표기면 구글 RSS `<source url>`(매체 홈 주소)의 도메인으로 — 2026-12-20 추가, 별칭에 없는 표기 변형 때문에 주요 매체 기사가 빠지던 문제) `media_rank` 목록(48개: 법률신문·국방일보, 통신 3사, 전국 일간지, 경제지, 방송사, 일부 시사·인터넷 매체)에 있는 매체 기사만 남긴다. 목록 밖의 해외(Vietnam.vn·미주중앙일보·Investing.com 등)·지역·소규모·채용공고성 매체는 모두 제외(12-19 실측: 8,027건 중 759개 매체 4,462건 제외 — 서울Pn 387·Vietnam.vn 384·로톡 214 등). `false`면 `source_blocklist`만 제외
 
 ### 3.2 원문 링크·본문 복원 (`resolve_links`) — 1차 중복 제거 직후 실행
 1차(로컬) 중복 제거를 통과한 후보 전체(수십~백여 건)를 대상으로, 이후 단계(Gemini 2단계 필터·3단계 Neon 분류)가 사용할 정보를 준비한다:
@@ -90,7 +90,7 @@
    - 응답의 `usage_metadata`(입력·출력·사고 토큰)를 로그에 남긴다(비용 실측용, 2026-12-12)
 3. **3차 (Gemini 4 Neon, `src/classify.py::classify`, 최종 안전망)** — `classify_provider: anthropic`이면 아래 Claude 경로
    - 1·2차를 통과한 후보에 대해 섹션 분류·중요도 정렬과 **동시에** 같은 중복/과거 기사 판단을 마지막으로 한 번 더 수행(1·2차가 완벽하지 않으므로)
-   - 페이로드: id, 제목, 언론사, 검색 키워드, `coverage`(보도 매체 수), 원문 발행 시점, 본문 발췌(2차와 동일한 `_content_excerpt`, 500자). 앞에 오늘 날짜와 `recently_sent`(최근 `history_context_days`(2)일 발송본의 기사 제목 — 일정·1면 줄 제외)를 붙인다
+   - 페이로드: id, 제목, 언론사, 검색 키워드, `coverage`(보도 매체 수), 원문 발행 시점, 본문 발췌(2차와 동일한 `_content_excerpt`, 500자). 앞에 오늘 날짜와 `recently_sent`(최근 `history_context_days`(2)일 — 파일 개수가 아니라 달력 날짜 기준이라 생성이 빠진 날이 있어도 더 오래된 호를 끌어오지 않음 — 발송본의 기사 제목. 일정·고정 링크 줄('• 라벨 : 링크'·'확인 못 함')과 1면 톱 줄('• 신문명 | 제목')은 형식으로 가려 빼고, 제목에 ' : '나 '|'가 든 기사는 남긴다)를 붙인다
    - `thinking: {"type": "disabled"}` 명시 — sonnet-5는 thinking이 기본 활성화라 비활성화하지 않으면 `max_tokens`를 소진해 응답이 비는 문제가 있었음(§6 리스크 참조)
    - (2026-12-12) Gemini 경로(`_classify_gemini`, 현재 운영): Claude 경로와 같은 지시문·JSON 스키마·입력을 `client.models.generate_content`(`system_instruction`, `response_json_schema`, `thinking_config.thinking_level`)로 보낸다. `genai.Client`는 변수로 잡아 둬야 한다(체인 호출 시 Client가 회수되며 HTTP 클라이언트가 닫혀 요청 전에 실패). 429·5xx·네트워크 오류·빈 응답·JSON 이상·필드 누락이면 같은 모델로 `gemini_classify_attempts`(3)회까지 15초·30초 간격 재시도, 그 밖의 오류(인증·요청 형식)는 바로 실패. `classify_fallback: false`라 최종 실패 시 Claude로 대체하지 않고 예외 → 워크플로 실패
    - (2026-12-12) Claude 경로 사고 설정을 config로 선택 가능: `classify_thinking`(`off` 기본 = 위 폴백 체인 / `adaptive`), `classify_effort`(`output_config.effort`), `classify_max_tokens`(기본 8000). 호출은 스트리밍(`messages.stream` → `get_final_message`)으로 해 출력 한도를 키워도 요청 시간 제한에 걸리지 않는다
@@ -254,7 +254,7 @@ GitHub Actions (cron 06:47 KST 1회)
 | `lookback_hours` | 수집 시효(시간) | 24 |
 | `freshness_drop_unverified` | 발행일 확인 불가 기사 제외(fail-closed) — 분류 전(원문 복원된 기사)·최종(전체) | `true` |
 | `history_dedupe_days` | 최근 N일 발송본에 실린 URL 재수록 금지(0이면 끔) | 7 |
-| `history_context_days` | 최근 N일 발송본 기사 제목을 분류에 넘겨 새 진전 없는 재보도 탈락(0이면 끔) | 2 |
+| `history_context_days` | 최근 N일(달력 기준) 발송본 기사 제목을 분류에 넘겨 새 진전 없는 재보도 탈락(0이면 끔) | 2 |
 | `candidate_limits` | 1차 중복 제거 후 카테고리별 후보 상한(보도 매체 수 많은 순 적용) | 특검55/국방175/법조220/판결75/평석25 |
 | `dedupe_threshold` | 제목 편집거리 유사도 임계값(rapidfuzz, 0~100) | 82 |
 | `dedupe_overlap_threshold` / `dedupe_min_shared_tokens` | 핵심어 겹침 비율 보조 판단 | 40 / 2 |
