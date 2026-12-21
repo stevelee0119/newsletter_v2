@@ -109,6 +109,12 @@ keywords:
     - 병역법
     - 대체복무
     - NLL
+    # 2026-12-22 추가 — 사용자 편집본에 있으나 빠진 기사의 제목 어휘
+    - 군부대
+    - 가혹행위
+    - 작전권
+    - 국방장관
+    - 밀리터리
   law:
     - 대통령
     - 청와대
@@ -222,10 +228,15 @@ keywords:
 # (위 실측의 560 수준).
 candidate_limits:
   special_counsel: 55
-  defense: 175
+  defense: 320  # 2026-12-22: 175 → 320. 매체 1곳만 보도한 군 관련 조간 기사가 상한에서 잘림
   law: 220
   rulings: 75
   commentary: 25
+
+# 후보 상한 적용 순서 = 보도 매체 수 + 단독 3 + 제목의 분야 어휘 수(최대 3) + 보조 매체 2.
+# 분야 어휘는 위 keywords와 아래 목록이다.
+priority_title_terms:
+  defense: [국방, 군사, 軍, 사단, 전투기, 비행장, 군공항, 미군기지, 병영, 한미, 북한, 북미, 김정은, 동맹]
 
 # 제목 유사도 클러스터링 임계값 (rapidfuzz token_set_ratio, 0~100)
 dedupe_threshold: 82
@@ -276,6 +287,16 @@ history_context_days: 2
 # 소규모·지역·해외 매체(Vietnam.vn, 미주중앙일보, Investing.com, 채용공고성 매체 등)는 모두 빠진다.
 # false면 이전처럼 전 매체를 받고 source_blocklist만 제외.
 major_media_only: true
+
+# 보조 매체(2026-12-22) — 주요 매체는 아니지만 사용자 편집본에 군 관련 기사로 실린 지역지.
+# 국방 키워드로 수집됐고 제목에 국방 분야 어휘(keywords.defense·priority_title_terms.defense)가 있을 때만 받는다.
+supplement_media: [인천일보, 경기일보, 강원일보]
+
+# 해외 국제법 전문 블로그 RSS(2026-12-22, 사용자 편집본의 ✔️ 항목). 분류 단계가 최대 3건을 고른다. 비우면 끔.
+# pages: 하루에 10건 넘게 올리는 곳은 수집 범위를 벗어날 때까지 이 쪽수까지 읽는다.
+expert_feeds:
+  - {name: Articles of War, url: "https://lieber.westpoint.edu/feed/", pages: 1}
+  - {name: Just Security, url: "https://www.justsecurity.org/feed/", pages: 3}
 
 # 언론사 순위 = 주요 매체 허용 목록 (앞일수록 같은 사건 여러 보도 중 대표로 우선 선택).
 # 순서는 변호사 수작업본(12-14~18)의 매체 사용 빈도를 반영: 신문·통신 > 방송.
@@ -395,6 +416,9 @@ media_domains:
   데일리안: [dailian.co.kr]
   아이뉴스24: [inews24.com]
   매일신문: [imaeil.com]
+  인천일보: [incheonilbo.com]
+  경기일보: [kyeonggi.com]
+  강원일보: [kwnews.co.kr]
 
 # 뉴스레터 표기용 매체 약칭(수작업본 관례). 없으면 표준 이름 그대로.
 media_short:

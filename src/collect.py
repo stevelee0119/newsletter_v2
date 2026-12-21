@@ -201,6 +201,12 @@ class MediaResolver:
         self.domains = sorted(domains, key=lambda x: -len(x[0]))
         self.major_only = bool(config.get("major_media_only", False))
         self.blocklist = set(config.get("source_blocklist") or [])
+        # 보조 매체(지역지): 국방 키워드로 수집됐고 제목에 군 관련 어휘가 있는 기사만 받는다
+        self.supplement = set(config.get("supplement_media") or [])
+        self._supplement_terms = [
+            *((config.get("keywords") or {}).get("defense") or []),
+            *((config.get("priority_title_terms") or {}).get("defense") or []),
+        ]
 
     def from_url(self, url_or_host: str) -> str | None:
         text = (url_or_host or "").strip()
@@ -214,7 +220,7 @@ class MediaResolver:
         s = (source or "").strip()
         if s in self.aliases:
             return self.aliases[s]
-        if s in self._rank_set:
+        if s in self._rank_set or s in self.supplement:
             return s
         if "." in s and " " not in s:  # 출처 표기가 도메인·URL인 경우(www.dt.co.kr 등)
             name = self.from_url(s)
@@ -237,12 +243,16 @@ class MediaResolver:
             return False
         return source in self._rank_set if self.major_only else True
 
+    def _supplement_ok(self, a: dict) -> bool:
+        return (a["source"] in self.supplement and a["source"] not in self.blocklist
+                and a.get("category") == "defense" and any(t in a["title"] for t in self._supplement_terms))
+
     def apply(self, articles: list[dict]) -> list[dict]:
         """출처를 표준 이름으로 바꾸고 허용되지 않은 매체 기사를 뺀다."""
         kept, dropped = [], {}
         for a in articles:
             a["source"] = self.canonical(a.get("source", ""), a.get("link"), a.get("source_url"))
-            if self.allowed(a["source"]):
+            if self.allowed(a["source"]) or self._supplement_ok(a):
                 kept.append(a)
             else:
                 dropped[a["source"]] = dropped.get(a["source"], 0) + 1

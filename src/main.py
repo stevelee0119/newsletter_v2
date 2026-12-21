@@ -15,6 +15,7 @@ send는 out/ 산출물이 없으면 no-op으로 종료한다(백업 크론 중�
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -29,6 +30,7 @@ from .collect import collect_all, filter_previously_sent, filter_resolved_freshn
 from .dedupe import dedupe, final_duplicate_check, gemini_content_dedupe
 from .dynamic import expand as expand_dynamic
 from .deliver import deliver
+from .expert_feeds import fetch_expert_posts
 from .format_newsletter import format_newsletter, frontpage_lines
 from .frontpage import fetch_frontpages
 from .schedules import fetch_schedules
@@ -84,6 +86,24 @@ def _recent_titles(today_name: str, days: int) -> list[str]:
     return titles
 
 
+def _write_trace(stages: list[tuple[str, list[dict]]]) -> None:
+    """기사별 최종 도달 단계를 out/trace.json에 남긴다 — 수작업본과 대조할 때 누락 단계를 바로 찾기 위함.
+
+    stages는 파이프라인 순서의 (단계 이름, 그 단계에 있던 기사)이며, 뒤 단계가 앞 단계를 덮어쓴다.
+    """
+    reached: dict[int, tuple[str, dict]] = {}
+    for name, arts in stages:
+        for a in arts:
+            reached[id(a)] = (name, a)
+    rows = [
+        {"stage": name, "category": a.get("category"), "coverage": a.get("coverage"), "source": a.get("source"),
+         "title": a["title"], "link": a["link"], "published": a.get("published")}
+        for name, a in reached.values()
+    ]
+    OUT_DIR.mkdir(exist_ok=True)
+    (OUT_DIR / "trace.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
 def generate(force: bool = False) -> bool:
     """뉴스레터 생성. 이미 당일분이 있고 force=False이면 스킵."""
     now = datetime.now(KST)
@@ -107,9 +127,15 @@ def generate(force: bool = False) -> bool:
     except Exception as e:
         log.warning("2차 동적 검색 실패(건너뜀): %s", e)
 
-    candidates = dedupe(articles, config)
+    over_limit: list[dict] = []
+    candidates = dedupe(articles, config, over_limit)
     log.info("원문 링크 복원 및 본문 수집 중 (%d건)", len(candidates))
     resolve_links(candidates)
+    try:
+        candidates += fetch_expert_posts(config, now - timedelta(hours=config.get("lookback_hours", 24)))
+    except Exception as e:  # 보조 출처 — 실패해도 계속
+        log.warning("전문 블로그 수집 실패(건너뜀): %s", e)
+    stages = [("후보 상한 초과", over_limit), ("발행일·기발송 제외", list(candidates))]
 
     # 원문 기준 신선도 1차 재검증 + 기발송 기사 제외 — LLM 분류 전에 과거 기사와 발행일 표기가
     # 아예 없는 매체 기사를 빼서 섹션 정원을 차지하지 못하게 한다. 원문 링크가 아직 복원되지
@@ -125,13 +151,16 @@ def generate(force: bool = False) -> bool:
     )
     if len(candidates) != before:
         log.info("분류 전 발행일 재검증으로 %d건 제외 (%d -> %d)", before - len(candidates), before, len(candidates))
+    stages.append(("2단계 중복·과거 제외", candidates))
     candidates = gemini_content_dedupe(candidates, config)
+    stages.append(("3단계 분류 탈락", candidates))
     recent = _recent_titles(archive.name, int(config.get("history_context_days", 2)))
     # daily_summary는 현재 발송본에 쓰지 않음
     sections, _daily_summary = classify(candidates, config, recent_titles=recent)
 
     selected = [a for arts in sections.values() for a in arts]
     log.info("최종 선정: %d건", len(selected))
+    stages.append(("최종 점검 제외", selected))
 
     unresolved_selected = [a for a in selected if "news.google.com" in a["link"]]
     if unresolved_selected:
@@ -151,6 +180,8 @@ def generate(force: bool = False) -> bool:
     # 발행일 최종 재검증 뒤에 돌린다: 먼저 돌리면 남긴 기사가 재검증에서 빠질 때 같은 사건의
     # 다른 매체 기사까지 이미 지워져 사건 전체가 누락된다.
     sections = final_duplicate_check(sections, config)
+    stages.append(("수록", [a for arts in sections.values() for a in arts]))
+    _write_trace(stages)
 
     try:
         frontpages = fetch_frontpages(config, now)

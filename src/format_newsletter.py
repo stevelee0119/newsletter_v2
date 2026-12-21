@@ -26,7 +26,10 @@ def _source_label(a: dict, config: dict | None) -> str:
 def _bullets(articles: list[dict], config: dict | None = None) -> list[str]:
     lines = []
     for a in articles:
-        lines.append(f"• {_one_line(a['title'])}{_source_label(a, config)}")
+        if a.get("marker"):  # 해외 전문 블로그 글 — 수작업본처럼 '✔️ 제목'으로 싣고 매체 표기는 생략
+            lines.append(f"{a['marker']} {_one_line(a['title'])}")
+        else:
+            lines.append(f"• {_one_line(a['title'])}{_source_label(a, config)}")
         lines.append(a["link"])
     return lines
 
