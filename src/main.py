@@ -15,6 +15,7 @@ send는 out/ 산출물이 없으면 no-op으로 종료한다(백업 크론 중�
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -25,10 +26,12 @@ from pathlib import Path
 import yaml
 
 from .classify import classify
+from .coverage import audit_pool, fill_from_fallback_media, find_uncovered
 from .collect import collect_all, filter_previously_sent, filter_resolved_freshness, resolve_links
 from .dedupe import dedupe, final_duplicate_check, gemini_content_dedupe
 from .dynamic import expand as expand_dynamic
 from .deliver import deliver
+from .expert_feeds import fetch_expert_posts, one_per_feed
 from .format_newsletter import format_newsletter, frontpage_lines
 from .frontpage import fetch_frontpages
 from .schedules import fetch_schedules
@@ -84,6 +87,24 @@ def _recent_titles(today_name: str, days: int) -> list[str]:
     return titles
 
 
+def _write_trace(stages: list[tuple[str, list[dict]]]) -> None:
+    """기사별 최종 도달 단계를 out/trace.json에 남긴다 — 수작업본과 대조할 때 누락 단계를 바로 찾기 위함.
+
+    stages는 파이프라인 순서의 (단계 이름, 그 단계에 있던 기사)이며, 뒤 단계가 앞 단계를 덮어쓴다.
+    """
+    reached: dict[int, tuple[str, dict]] = {}
+    for name, arts in stages:
+        for a in arts:
+            reached[id(a)] = (name, a)
+    rows = [
+        {"stage": name, "category": a.get("category"), "coverage": a.get("coverage"), "source": a.get("source"),
+         "title": a["title"], "link": a["link"], "published": a.get("published")}
+        for name, a in reached.values()
+    ]
+    OUT_DIR.mkdir(exist_ok=True)
+    (OUT_DIR / "trace.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
 def generate(force: bool = False) -> bool:
     """뉴스레터 생성. 이미 당일분이 있고 force=False이면 스킵."""
     now = datetime.now(KST)
@@ -107,9 +128,21 @@ def generate(force: bool = False) -> bool:
     except Exception as e:
         log.warning("2차 동적 검색 실패(건너뜀): %s", e)
 
-    candidates = dedupe(articles, config)
+    # 보충 매체(국방일보)는 따로 떼어 둔다 — 같은 사건의 대표가 되거나 자리를 차지하지 않게 하고, 끝에 모자랄 때만 쓴다
+    fallback_sources = set((config.get("fallback_media") or {}).get("sources") or [])
+    fallback_articles = [a for a in articles if a["source"] in fallback_sources]
+    articles = [a for a in articles if a["source"] not in fallback_sources]
+
+    over_limit: list[dict] = []
+    merged: list[dict] = []
+    candidates = dedupe(articles, config, over_limit, merged)
     log.info("원문 링크 복원 및 본문 수집 중 (%d건)", len(candidates))
     resolve_links(candidates)
+    try:
+        candidates += fetch_expert_posts(config, now - timedelta(hours=config.get("lookback_hours", 24)))
+    except Exception as e:  # 보조 출처 — 실패해도 계속
+        log.warning("전문 블로그 수집 실패(건너뜀): %s", e)
+    stages = [("1차 중복 병합", merged), ("후보 상한 초과", over_limit), ("발행일·기발송 제외", list(candidates))]
 
     # 원문 기준 신선도 1차 재검증 + 기발송 기사 제외 — LLM 분류 전에 과거 기사와 발행일 표기가
     # 아예 없는 매체 기사를 빼서 섹션 정원을 차지하지 못하게 한다. 원문 링크가 아직 복원되지
@@ -125,13 +158,18 @@ def generate(force: bool = False) -> bool:
     )
     if len(candidates) != before:
         log.info("분류 전 발행일 재검증으로 %d건 제외 (%d -> %d)", before - len(candidates), before, len(candidates))
-    candidates = gemini_content_dedupe(candidates, config)
+    expert_posts = [a for a in candidates if a.get("marker")]
+    candidates = [a for a in candidates if not a.get("marker")]
+    stages.append(("2단계 중복·과거 제외", candidates))
+    candidates = gemini_content_dedupe(candidates, config) + expert_posts
+    stages.append(("3단계 분류 탈락", candidates))
     recent = _recent_titles(archive.name, int(config.get("history_context_days", 2)))
     # daily_summary는 현재 발송본에 쓰지 않음
     sections, _daily_summary = classify(candidates, config, recent_titles=recent)
 
     selected = [a for arts in sections.values() for a in arts]
     log.info("최종 선정: %d건", len(selected))
+    stages.append(("최종 점검 제외", selected))
 
     unresolved_selected = [a for a in selected if "news.google.com" in a["link"]]
     if unresolved_selected:
@@ -147,10 +185,41 @@ def generate(force: bool = False) -> bool:
     if total_after != total_before:
         log.info("발행일 재검증으로 %d건 제외 (%d -> %d)", total_before - total_after, total_before, total_after)
 
+    # 전문 블로그는 블로그마다 1건으로 맞추므로 아래 점검에서 떼어 두었다가 마지막에 붙인다
+    chosen_posts = [a for arts in sections.values() for a in arts if a.get("marker")]
+    sections = {key: [a for a in arts if not a.get("marker")] for key, arts in sections.items()}
+
+    # 국방·특검 주제 누락 점검 — 보도 매체가 적어 앞에서 빠졌어도 새 주제면 보탠다(2026-12-22 사용자 지시)
+    def verify(arts: list[dict]) -> list[dict]:
+        resolve_links(arts)
+        arts = filter_previously_sent(arts, ARCHIVE_DIR, archive.name, int(config.get("history_dedupe_days", 7)))
+        return filter_resolved_freshness(arts, lookback_hours, drop_unverified=drop_unverified, now=now)
+
+    try:
+        placed = {id(a) for arts in sections.values() for a in arts}
+        unselected = [a for a in candidates if id(a) not in placed and not a.get("marker")]
+        pool = audit_pool([*unselected, *over_limit, *merged], config)
+        found = find_uncovered(sections, pool, config, recent)
+        stages.append(("주제 점검 후 발행일·기발송 제외", [a for _, a in found]))
+        ok = {id(a) for a in verify([a for _, a in found])}
+        for key, a in found:
+            if id(a) in ok:
+                sections[key].append(a)
+    except Exception as e:  # 보강 단계 — 실패해도 기존 선정본으로 발송
+        log.warning("국방·특검 주제 누락 점검 실패(건너뜀): %s", e)
+
     # 섹션 정원이 없어도 같은 사건은 1건만(2026-12-19 사용자 지시) — 선정본만 다시 점검.
     # 발행일 최종 재검증 뒤에 돌린다: 먼저 돌리면 남긴 기사가 재검증에서 빠질 때 같은 사건의
     # 다른 매체 기사까지 이미 지워져 사건 전체가 누락된다.
+    stages.append(("최종 점검 제외", [a for arts in sections.values() for a in arts]))
     sections = final_duplicate_check(sections, config)
+    try:
+        fill_from_fallback_media(sections, fallback_articles, config, verify)
+    except Exception as e:
+        log.warning("보충 매체 추가 실패(건너뜀): %s", e)
+    sections["defense_intl_law"] = [*sections["defense_intl_law"], *one_per_feed(chosen_posts, expert_posts)]
+    stages.append(("수록", [a for arts in sections.values() for a in arts]))
+    _write_trace(stages)
 
     try:
         frontpages = fetch_frontpages(config, now)

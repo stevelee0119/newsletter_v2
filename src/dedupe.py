@@ -94,7 +94,10 @@ def _is_similar(
     distinctive_idf: float,
     distinctive_max_df: int | None = None,
 ) -> bool:
-    """두 제목이 같은 사건을 다루는지 판단 (편집거리 유사도 OR 핵심어 겹침 OR 특이 공유 어절)."""
+    """두 제목이 같은 사건을 다루는지 판단 (편집거리 유사도 OR 핵심어 겹침 OR 특이 공유 어절).
+    진행 단계가 서로 다른 제목은 묶지 않는다."""
+    if _different_stage(norm_a, norm_b):
+        return False
     if fuzz.token_set_ratio(norm_a, norm_b) >= threshold:
         return True
     if not tokens_a or not tokens_b:
@@ -105,6 +108,22 @@ def _is_similar(
         if overlap >= overlap_threshold:
             return True
     return _has_distinctive_shared_token(tokens_a, tokens_b, df, n_docs, distinctive_idf, distinctive_max_df)
+
+
+# 같은 사안의 진행 단계. 두 제목의 단계가 서로 다르면 제목이 비슷해도 묶지 않는다 — 묶으면 매체 순위로 대표를
+# 고르므로 앞 단계 기사가 남고 최신 소식이 사라진다(2026-12-22: '합참의장 청문보고서 채택'이 '임명안 재가'를 흡수).
+_STAGES = {
+    "채택": re.compile(r"채택"),
+    "임명": re.compile(r"재가|임명|취임"),
+    "기소": re.compile(r"기소"),
+    "구형": re.compile(r"구형"),
+    "선고": re.compile(r"선고|파기환송"),
+}
+
+
+def _different_stage(title_a: str, title_b: str) -> bool:
+    a, b = ({k for k, p in _STAGES.items() if p.search(t)} for t in (title_a, title_b))
+    return bool(a and b and not a & b)
 
 
 def _media_rank(source: str, rank_list: list[str]) -> int:
@@ -122,8 +141,33 @@ def _detail_score(article: dict) -> int:
     )
 
 
-def dedupe(articles: list[dict], config: dict) -> list[dict]:
-    """중복 제거 후 카테고리별 상한을 적용한 후보 목록 반환."""
+def _priority_score(article: dict, config: dict) -> int:
+    """후보 상한 적용 순서 점수 = 보도 매체 수 + 단독 3 + 제목의 분야 어휘 수(최대 3) + 보조 매체 2.
+
+    네이버 본문 검색으로 들어온 무관 기사(부고·환율 등)와 조간 단독성 기사는 모두 매체 수가 1이라,
+    매체 수만 보면 매체 순위로 갈려 군 관련 기사가 상한 밖으로 밀렸다(2026-12-22 해병 1사단 작전권 기사).
+    """
+    title = article["title"]
+    terms = {
+        *((config.get("keywords") or {}).get(article["category"]) or []),
+        *((config.get("priority_title_terms") or {}).get(article["category"]) or []),
+    }
+    return (
+        article["coverage"]
+        + (3 if _EXCLUSIVE_RE.search(title) else 0)
+        + min(3, sum(t in title for t in terms))
+        # 보조 매체는 수집 때 이미 군 관련 제목만 통과했고 매체 순위가 맨 뒤라 가산이 없으면 늘 밀린다
+        + (2 if article["source"] in (config.get("supplement_media") or []) else 0)
+    )
+
+
+def dedupe(
+    articles: list[dict], config: dict, over_limit: list[dict] | None = None, merged: list[dict] | None = None
+) -> list[dict]:
+    """중복 제거 후 카테고리별 상한을 적용한 후보 목록 반환.
+
+    over_limit을 넘기면 상한에서 잘린 기사를, merged를 넘기면 다른 대표에 묶인 기사(merged_into = 대표 제목)를 채운다.
+    """
     rank_list = config.get("media_rank") or []
     threshold = config.get("dedupe_threshold", 82)
     overlap_threshold = config.get("dedupe_overlap_threshold", 40)
@@ -171,15 +215,17 @@ def dedupe(articles: list[dict], config: dict) -> list[dict]:
             cluster_sources.append({a["source"]})
         else:
             cluster_sources[hit].add(a["source"])
+            if merged is not None:
+                a["merged_into"] = representatives[hit]["title"]
+                merged.append(a)
 
     # 보도 매체 수(coverage) — 같은 사건을 다룬 매체가 많을수록 중요한 사건이라는 신호.
-    # 후보 상한을 적용할 때 우선순위로 쓰고(단독 기사는 가산), 3단계 분류에도 참고값으로 넘긴다.
+    # 후보 상한을 적용할 때 우선순위로 쓰고(_priority_score), 3단계 분류에도 참고값으로 넘긴다.
     for a, srcs in zip(representatives, cluster_sources):
         a["coverage"] = len(srcs)
     ordered = sorted(
         representatives,
-        key=lambda a: (-(a["coverage"] + (3 if _EXCLUSIVE_RE.search(a["title"]) else 0)),
-                       _media_rank(a["source"], rank_list)),
+        key=lambda a: (-_priority_score(a, config), _media_rank(a["source"], rank_list)),
     )
 
     # 3) 카테고리별 후보 상한 적용 (대표 기사가 최종 배정된 category 기준, 보도 매체 수 많은 순)
@@ -192,6 +238,8 @@ def dedupe(articles: list[dict], config: dict) -> list[dict]:
         if counts.get(cat, 0) < limit:
             capped.append(a)
             counts[cat] = counts.get(cat, 0) + 1
+        elif over_limit is not None:
+            over_limit.append(a)
 
     log.info(
         "중복 제거: %d건 -> 고유 %d건 -> 클러스터 대표 %d건 -> 후보 %d건",
@@ -221,6 +269,14 @@ def _published_hint(a: dict) -> str | None:
     if a.get("naver_published"):
         return a["naver_published"][:16].replace("T", " ")
     return None
+
+
+def _group_order(group: list[int], articles: list[dict], latest: set[int], rank_list: list[str]) -> list[int]:
+    """중복 묶음에서 남길 순서 — 최신 단계 기사, 매체 순위, 상세도 순."""
+    return sorted(
+        group,
+        key=lambda i: (i not in latest, _media_rank(articles[i]["source"], rank_list), -_detail_score(articles[i])),
+    )
 
 
 def gemini_content_dedupe(articles: list[dict], config: dict, stats: dict | None = None) -> list[dict]:
@@ -262,7 +318,9 @@ def gemini_content_dedupe(articles: list[dict], config: dict, stats: dict | None
         "[작업 1] 중복 묶기: 제목이 서로 크게 다르더라도 본문 내용상 실제로는 같은 "
         "사건·발표·판결을 다루는 기사들을 찾아 id로 그룹화하라. 단순히 같은 주제 "
         "범주(예: 둘 다 '특검' 관련)라는 이유만으로 묶지 말고, 같은 특정 사건을 "
-        "다루는 경우에만 묶는다.\n\n"
+        "다루는 경우에만 묶는다. 한 묶음 안에서 사안의 진행 단계가 다르면(예: 청문보고서 채택 → 임명 재가, "
+        "구형 → 선고) 가장 나중 단계까지 담은 기사들의 id를 latest_stage_ids에 넣어라. 단계가 모두 같은 묶음은 "
+        "넣지 않는다.\n\n"
         "[작업 2] 과거 기사 판단: 본문 내용상 오늘 새로 발생/발표된 사실이 아니라, "
         "이미 며칠 전에 일어난 사건을 새로운 진전 없이 재정리·재보도하는 기사라면 "
         "id를 stale_ids에 넣어라. published가 오늘·전날보다 앞이면 stale_ids에 넣는다. 그 밖의 판단 근거는 본문에 명시된 구체적 날짜·시점 표현"
@@ -278,9 +336,10 @@ def gemini_content_dedupe(articles: list[dict], config: dict, stats: dict | None
                 "type": "array",
                 "items": {"type": "array", "items": {"type": "integer"}},
             },
+            "latest_stage_ids": {"type": "array", "items": {"type": "integer"}},
             "stale_ids": {"type": "array", "items": {"type": "integer"}},
         },
-        "required": ["duplicate_groups", "stale_ids"],
+        "required": ["duplicate_groups", "latest_stage_ids", "stale_ids"],
     }
     model = config.get("gemini_model", "gemini-3.5-flash")
     started = time.monotonic()
@@ -318,13 +377,13 @@ def gemini_content_dedupe(articles: list[dict], config: dict, stats: dict | None
         log.info("Gemini 과거 기사로 판단해 제외: %s", articles[i]["title"][:40])
 
     rank_list = config.get("media_rank") or []
+    latest = {i for i in result.get("latest_stage_ids", []) if isinstance(i, int)}
     drop: set[int] = set(stale)
     for group in result.get("duplicate_groups", []):
         valid = [i for i in group if isinstance(i, int) and 0 <= i < len(articles) and i not in stale]
         if len(valid) < 2:
             continue
-        valid.sort(key=lambda i: (_media_rank(articles[i]["source"], rank_list), -_detail_score(articles[i])))
-        drop.update(valid[1:])
+        drop.update(_group_order(valid, articles, latest, rank_list)[1:])
 
     kept = [a for i, a in enumerate(articles) if i not in drop]
     if drop:

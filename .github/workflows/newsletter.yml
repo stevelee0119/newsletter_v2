@@ -49,6 +49,16 @@ jobs:
           FORCE_GENERATE: ${{ github.event_name == 'workflow_dispatch' && (inputs.force == true || inputs.force == 'true') }}
         run: python -m src.main generate
 
+      # 기사별 도달 단계(수록·상한 초과·중복 제외 등) — 수작업본과 대조해 누락 원인을 찾는 용도
+      - name: Upload selection trace
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: selection-trace
+          path: out/trace.json
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Commit newsletter archive
         run: |
           if [ -f out/newsletter.txt ]; then

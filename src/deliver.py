@@ -154,7 +154,7 @@ def _split_text(text: str, limit: int) -> list[str]:
                 last_line = before.rsplit("\n", 1)[-1].strip()
                 next_line = after.split("\n", 1)[0].strip()
                 if (
-                    last_line.startswith(("http://", "https://", "• "))
+                    last_line.startswith(("http://", "https://", "• ", "✔️ ", "✅ "))
                     and not next_line.startswith(("http://", "https://"))
                     and next_line != "//끝//"
                 ):
