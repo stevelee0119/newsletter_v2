@@ -292,11 +292,34 @@ major_media_only: true
 # 국방 키워드로 수집됐고 제목에 국방 분야 어휘(keywords.defense·priority_title_terms.defense)가 있을 때만 받는다.
 supplement_media: [인천일보, 경기일보, 강원일보]
 
-# 해외 국제법 전문 블로그 RSS(2026-12-22, 사용자 편집본의 ✔️ 항목). 분류 단계가 최대 3건을 고른다. 비우면 끔.
+# 해외 국제법 전문 블로그 RSS(2026-12-22, 사용자 편집본의 ✔️ 항목). 새 글이 있으면 블로그마다 매일 1건 싣는다. 비우면 끔.
 # pages: 하루에 10건 넘게 올리는 곳은 수집 범위를 벗어날 때까지 이 쪽수까지 읽는다.
 expert_feeds:
   - {name: Articles of War, url: "https://lieber.westpoint.edu/feed/", pages: 1}
   - {name: Just Security, url: "https://www.justsecurity.org/feed/", pages: 3}
+
+# 보충 매체(2026-12-22 사용자 지시) — 다른 매체의 국방·군 법무 분야(2️⃣ 전체) 기사가 min_defense건 미만일 때만
+# 그 수를 채울 만큼 [국방 일반]에 싣는다. 평소에는 수집만 하고 중복 대표·분류 대상에서 뺀다.
+fallback_media:
+  sources: [국방일보]
+  min_defense: 3
+
+# 국방·특검 주제 누락 점검(2026-12-22 사용자 지시) — 분류가 끝난 뒤, 싣지 않은 국방·특검 기사 제목 전체(상한에서 잘린 것·
+# 1차에서 묶인 것 포함)를 Gemini(gemini_model)에 보여 선정 기사가 다루지 않은 주제를 주제당 1건씩 보탠다.
+# max_pool: 점검에 넘길 제목 수 상한, max_additions: 하루에 보탤 최대 기사 수. 키가 없으면 건너뜀.
+coverage_audit:
+  enabled: true
+  max_pool: 2000
+  max_additions: 20
+
+# 섹션 안 고정 링크(2026-12-22 사용자 지시) — position은 섹션 안 순번(기사가 모자라면 맨 끝).
+# 그만 실으려면 항목을 지우거나 until: "YYYY-MM-DD"(그날까지 실음)를 넣는다.
+pinned_links:
+  - section: law_judiciary
+    position: 4
+    marker: "✅"
+    title: "탄핵소추 관련 판사회의 캘린더(법률신문) * 판사회의 일정과 발표된 입장"
+    url: https://graphics.lawtimes.co.kr/judges-calendar/
 
 # 언론사 순위 = 주요 매체 허용 목록 (앞일수록 같은 사건 여러 보도 중 대표로 우선 선택).
 # 순서는 변호사 수작업본(12-14~18)의 매체 사용 빈도를 반영: 신문·통신 > 방송.

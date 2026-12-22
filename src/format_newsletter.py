@@ -34,6 +34,17 @@ def _bullets(articles: list[dict], config: dict | None = None) -> list[str]:
     return lines
 
 
+def _with_pinned(key: str, articles: list[dict], config: dict, now: datetime) -> list[dict]:
+    """config pinned_links 중 이 섹션 항목을 지정 순번(position, 1부터)에 끼운다. until(YYYY-MM-DD)이 지나면 싣지 않는다."""
+    out = list(articles)
+    for p in config.get("pinned_links") or []:
+        if p["section"] != key or (p.get("until") and now.strftime("%Y-%m-%d") > str(p["until"])):
+            continue
+        item = {"title": p["title"], "link": p["url"], "marker": p.get("marker", "✅")}
+        out.insert(max(0, int(p.get("position", len(out) + 1)) - 1), item)
+    return out
+
+
 def _subsection(label: str, articles: list[dict], config: dict | None = None) -> list[str]:
     if not articles:
         return []
@@ -104,6 +115,10 @@ def format_newsletter(
     """
     # (제목, 본문, 제목 다음 빈 줄 여부) — 수작업본은 특검·국방·법조·일정 섹션 제목 뒤에만 한 칸 띄운다.
     blocks: list[tuple[str, list[str], bool]] = []
+    sections = {
+        key: _with_pinned(key, sections.get(key) or [], config, now)
+        for key in {*sections, *(p["section"] for p in config.get("pinned_links") or [])}
+    }
 
     def bullets_or_none(key: str) -> list[str]:
         return _bullets(sections.get(key) or [], config) or ["• (해당 기사 없음)"]

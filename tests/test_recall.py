@@ -4,8 +4,10 @@ from pathlib import Path
 
 import yaml
 
+from src import coverage as C
 from src import dedupe as D
 from src import expert_feeds as E
+from src import format_newsletter as F
 from src.collect import MediaResolver
 from src.format_newsletter import _bullets
 
@@ -85,3 +87,58 @@ def test_expert_feed_failure_does_not_raise(monkeypatch):
 
 def test_expert_post_format():
     assert _bullets([art("IHL", "Lieber", marker="✔️", link="https://l")], CFG)[0] == "✔️ IHL"
+
+
+# ---- 2026-12-22 사용자 지시: 블로그 하루 1건, 고정 링크, 국방일보 보충, 주제 누락 점검 ----
+
+def _post(title, source, hour):
+    return art(title, source, marker="✔️", page_published=datetime(2026, 12, 21, hour, tzinfo=timezone.utc))
+
+
+def test_one_expert_post_per_feed():
+    posts = [_post("A1", "L", 1), _post("A2", "L", 2), _post("B1", "J", 1), _post("Early Edition: Dec 21", "J", 9)]
+    assert titles(E.one_per_feed([posts[0], posts[1]], posts)) == ["A1", "B1"]  # L은 분류가 고른 첫 글, J는 최근 글
+    assert E.one_per_feed([], []) == []
+
+
+def test_pinned_calendar_position_and_expiry():
+    now = datetime(2026, 12, 23, tzinfo=timezone.utc)
+    arts = [art(f"사법{i}") for i in range(5)]
+    lines = F.format_newsletter({"law_judiciary": arts}, CFG, now).splitlines()
+    marks = [x for x in lines if x.startswith(("• 사법", "✅"))]
+    assert marks[3].startswith("✅ 탄핵소추 관련 판사회의 캘린더")
+    assert "✅" in F.format_newsletter({"law_judiciary": []}, CFG, now)
+    expired = {**CFG, "pinned_links": [{**CFG["pinned_links"][0], "until": "2026-12-22"}]}
+    assert "✅" not in F.format_newsletter({"law_judiciary": arts}, expired, now)
+
+
+def test_fallback_media_only_when_short():
+    kb = [art("육군 신형 전차 배치", "국방일보"), art("해군 순항훈련 전단 입항", "국방일보"), art("요리 경연", "국방일보")]
+    full = {"defense_general": [art("ㄱ"), art("ㄴ")], "defense_industry": [art("ㄷ")]}
+    C.fill_from_fallback_media(full, kb, CFG, lambda x: x)
+    assert len(full["defense_general"]) == 2
+    short = {"defense_general": [art("육군, 신형 전차 배치 시작")], "defense_industry": []}
+    C.fill_from_fallback_media(short, kb, CFG, lambda x: x)
+    assert titles(short["defense_general"])[1:] == ["해군 순항훈련 전단 입항"]  # 같은 사건·무관 기사는 빼고 채움
+
+
+def test_audit_pool_uses_title_terms_regardless_of_category():
+    pool = C.audit_pool([art("해병 1사단 작전권 환원", category="law"), art("해병 1사단, 작전권 환원"), art("환율 하락")], CFG)
+    assert titles(pool) == ["해병 1사단 작전권 환원"]
+
+
+def test_find_uncovered_validates_response(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    pool = [art("새 주제"), art("다른 주제")]
+    rows = [{"id": 1, "section": "defense_general"}, {"id": 1, "section": "defense_general"},
+            {"id": 9, "section": "defense_general"}, {"id": 0, "section": "rulings"}]
+    monkeypatch.setattr(C, "_ask", lambda p, c: rows)
+    assert C.find_uncovered({}, pool, CFG) == [("defense_general", pool[1])]
+    monkeypatch.delenv("GEMINI_API_KEY")
+    assert C.find_uncovered({}, pool, CFG) == []
+
+
+def test_dedupe_reports_merged_articles():
+    merged = []
+    D.dedupe([art("김규하 합참의장 임명안 재가"), art("이 대통령, 김규하 합참의장 임명안 재가", "KBS")], CFG, None, merged)
+    assert len(merged) == 1 and merged[0]["merged_into"]

@@ -20,6 +20,8 @@ from .collect import HEADERS, _parse_pubdate
 log = logging.getLogger(__name__)
 
 EXPERT_KEYWORD = "국제법 전문 블로그"  # 분류 지시문이 이 값으로 전문 블로그 글을 알아본다
+# 하루 뉴스 모음·자료실 갱신 글 — 다른 새 글이 있으면 대신 고르지 않는다
+_DIGEST_RE = re.compile(r"Early Edition|\bArchive\b", re.I)
 _TAG_RE = re.compile(r"<[^>]+>")
 
 
@@ -47,6 +49,18 @@ def parse_feed(content: bytes, name: str, since: datetime) -> tuple[list[dict], 
             "page_published": pub, "coverage": 1, "marker": "✔️",
         })
     return posts, reached_old
+
+
+def one_per_feed(chosen: list[dict], posts: list[dict]) -> list[dict]:
+    """블로그마다 1건 — 분류 단계가 고른 글, 없으면 가장 최근 글(2026-12-22 사용자 지시: 새 글이 있으면 매일 하나씩)."""
+    out = []
+    for source in dict.fromkeys(p["source"] for p in posts):
+        picked = next((p for p in chosen if p["source"] == source), None)
+        if picked is None:
+            picked = max((p for p in posts if p["source"] == source),
+                         key=lambda p: (not _DIGEST_RE.search(p["title"]), p["page_published"]))
+        out.append(picked)
+    return out
 
 
 def fetch_expert_posts(config: dict, since: datetime) -> list[dict]:

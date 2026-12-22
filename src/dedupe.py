@@ -161,8 +161,13 @@ def _priority_score(article: dict, config: dict) -> int:
     )
 
 
-def dedupe(articles: list[dict], config: dict, over_limit: list[dict] | None = None) -> list[dict]:
-    """중복 제거 후 카테고리별 상한을 적용한 후보 목록 반환. over_limit을 넘기면 상한에서 잘린 기사를 채운다."""
+def dedupe(
+    articles: list[dict], config: dict, over_limit: list[dict] | None = None, merged: list[dict] | None = None
+) -> list[dict]:
+    """중복 제거 후 카테고리별 상한을 적용한 후보 목록 반환.
+
+    over_limit을 넘기면 상한에서 잘린 기사를, merged를 넘기면 다른 대표에 묶인 기사(merged_into = 대표 제목)를 채운다.
+    """
     rank_list = config.get("media_rank") or []
     threshold = config.get("dedupe_threshold", 82)
     overlap_threshold = config.get("dedupe_overlap_threshold", 40)
@@ -210,6 +215,9 @@ def dedupe(articles: list[dict], config: dict, over_limit: list[dict] | None = N
             cluster_sources.append({a["source"]})
         else:
             cluster_sources[hit].add(a["source"])
+            if merged is not None:
+                a["merged_into"] = representatives[hit]["title"]
+                merged.append(a)
 
     # 보도 매체 수(coverage) — 같은 사건을 다룬 매체가 많을수록 중요한 사건이라는 신호.
     # 후보 상한을 적용할 때 우선순위로 쓰고(_priority_score), 3단계 분류에도 참고값으로 넘긴다.
