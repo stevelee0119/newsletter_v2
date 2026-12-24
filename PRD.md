@@ -165,6 +165,7 @@ Google News의 `pubDate`는 원문 재크롤링 시점으로 갱신되어 실제
 
 ### 3.7 발송 (Deliverer) — `src/deliver.py`
 - **텔레그램 (유일 채널)**: 봇 API로 **전문(full text)** 발송 (4,000자 상한 기준 완결된 기사 항목·섹션 경계 단위로 분할해 제목-URL 분리나 빈 섹션 헤더 고립을 방지하고, 다중 청크 전송 시 청크 간 0.5초 간격 유지 및 청크별 지수 백오프 재시도 적용)
+- **강조 표시(2026-12-24)**: 아카이브(`newsletters/*.md`)는 플레인 텍스트로 유지하고, 텔레그램 발송 시에만 `parse_mode: "HTML"`로 변환(`html.escape` 적용)해 기사가 아닌 최상단 제목(`🗞️ […] 🗞️`), 대제목(`1️⃣ …`~`9️⃣ …`), 소제목(`[국방 일반]` 등), 끝 표시(`//끝//`)를 `<b>…</b>`로 진하게 표시한다. 재발송(`resend=true`)에도 동일하게 적용된다
 - **HTTP 자동 재시도**: 텔레그램 호출은 `ConnectionResetError`·`Timeout` 등 일시적 네트워크 오류 및 HTTP `429`/`5xx` 응답 시 새 TCP 연결(`Connection: close`)로 최대 4회 지수 백오프(1.5→3.0→6.0초, `429`는 `Retry-After`/`retry_after` 우선) 재시도
 - **당일분 재발송**: `workflow_dispatch`에서 `force=false`, `resend=true`면(env `RESEND_ARCHIVE`) 재생성 없이 기존 `newsletters/YYYY-MM-DD.md` 아카이브를 텔레그램으로 다시 보낸다
 - 텔레그램 발송이 실패하면 워크플로 실패 처리

@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+import html
 import logging
 import os
+import re
 import time
 
 import requests
@@ -16,6 +18,9 @@ log = logging.getLogger(__name__)
 TELEGRAM_API = "https://api.telegram.org/bot{token}/{method}"
 TELEGRAM_CHUNK = 4000
 TELEGRAM_INTER_CHUNK_DELAY = 0.5
+
+_SECTION_HEADERS = tuple(f"{n} " for n in ("1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣"))
+_SUBHEADING_RE = re.compile(r"^\[[^\[\]]+\]$")
 
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 DEFAULT_MAX_ATTEMPTS = 4
@@ -94,8 +99,36 @@ def _request_with_retry(
 
 # ---------------------------------------------------------------- 텔레그램
 
+def _is_bold_line(line: str) -> bool:
+    """기사가 아닌 최상단 제목·대제목·소제목·끝 표시 줄인지 판별."""
+    if not line:
+        return False
+    if line == "//끝//":
+        return True
+    if line.startswith("🗞️ [") and line.endswith("] 🗞️"):
+        return True
+    if line.startswith(_SECTION_HEADERS):
+        return True
+    return bool(_SUBHEADING_RE.match(line))
+
+
+def _format_telegram_html(text: str) -> str:
+    """텔레그램 HTML parse_mode용 변환 — 기사가 아닌 제목·소제목·끝 표시만 <b>…</b> 처리.
+
+    본문·URL의 '<', '>', '&'는 html.escape로 이스케이프해 HTML 파싱 오류를 방지한다.
+    """
+    out: list[str] = []
+    for line in text.split("\n"):
+        escaped = html.escape(line, quote=False)
+        if _is_bold_line(line.strip()):
+            out.append(f"<b>{escaped}</b>")
+        else:
+            out.append(escaped)
+    return "\n".join(out)
+
+
 def send_telegram(full_text: str) -> bool:
-    """텔레그램 봇으로 전문 발송 (4,000자 단위 분할, 청크별 자동 재시도)."""
+    """텔레그램 봇으로 전문 발송 (4,000자 단위 분할, HTML 강조, 청크별 자동 재시도)."""
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     chat_id = os.environ.get("TELEGRAM_CHAT_ID")
     if not token or not chat_id:
@@ -114,7 +147,8 @@ def send_telegram(full_text: str) -> bool:
                 label=f"텔레그램 발송({idx}/{len(chunks)})",
                 json={
                     "chat_id": chat_id,
-                    "text": chunk,
+                    "text": _format_telegram_html(chunk),
+                    "parse_mode": "HTML",
                     "disable_web_page_preview": True,
                 },
                 timeout=20,
