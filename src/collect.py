@@ -337,7 +337,49 @@ def _extract_published(html: str, url: str):
     return None, date_only
 
 
-def _fetch_page_info(url: str) -> tuple[datetime | None, str | None, object]:
+_TRUNC_TAIL_RE = re.compile(r"\s*(?:\.{2,}|…|⋯)\s*$")
+_OG_TITLE_RES = (
+    re.compile(r'<meta[^>]+(?:property|name)=["\'](?:og:title|twitter:title)["\'][^>]*?content=["\']([^"\']+)["\']', re.I),
+    re.compile(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]*?(?:property|name)=["\'](?:og:title|twitter:title)["\']', re.I),
+    re.compile(r"<title[^>]*>([^<]+)</title>", re.I),
+)
+_TITLE_SEP_RE = re.compile(r"\s+(?:[-|:·ㆍ]|::)\s+")
+
+
+def _alnum(text: str) -> str:
+    return re.sub(r"[\W_]+", "", text or "")
+
+
+def restore_full_title(title: str, html_text: str) -> str | None:
+    """말줄임(...·…)으로 잘린 제목을 원문 페이지의 og:title 등으로 복원. 복원 불가면 None.
+
+    네이버 검색 API는 긴 제목을 '...'로 잘라 주므로, 원문 페이지 제목이 잘린 앞부분으로 시작할 때만
+    (따옴표·공백 차이는 무시) 그 제목을 쓰고 끝의 '- 매체명' 같은 사이트 꼬리표는 떼어낸다.
+    """
+    import html as _html
+
+    if not _TRUNC_TAIL_RE.search(title or ""):
+        return None
+    stem = _alnum(_TRUNC_TAIL_RE.sub("", title))
+    if len(stem) < 6:
+        return None
+    for pat in _OG_TITLE_RES:
+        for m in pat.finditer(html_text[:_PAGE_SCAN_LIMIT]):
+            cand = " ".join(_html.unescape(m.group(1)).split())
+            if not _alnum(cand).startswith(stem):
+                continue
+            full = cand
+            for sep in reversed(list(_TITLE_SEP_RE.finditer(cand))):
+                head, tail = cand[: sep.start()].rstrip(), cand[sep.end():]
+                if len(tail) <= 20 and _alnum(head).startswith(stem) and len(_alnum(head)) > len(stem):
+                    full = head
+                    break
+            if len(_alnum(full)) > len(stem):
+                return full
+    return None
+
+
+def _fetch_page_info(url: str, article: dict | None = None) -> tuple[datetime | None, str | None, object]:
     """기사 원문 페이지를 1회 요청해 (발행 시각, 본문 전체 텍스트, 발행일)을 추출.
 
     발행 시각/발행일: _extract_published 참고. URL에 날짜가 새겨져 있지 않은
@@ -358,6 +400,13 @@ def _fetch_page_info(url: str) -> tuple[datetime | None, str | None, object]:
         return None, None, None
 
     published, published_date = _extract_published(html, url)
+
+    # 네이버 검색 API가 '...'로 자른 제목은 원문 페이지 제목으로 복원
+    if article is not None:
+        full_title = restore_full_title(article.get("title", ""), html)
+        if full_title:
+            log.info("잘린 제목 복원: %s → %s", article["title"][:30], full_title[:60])
+            article["title"] = full_title
 
     full_text = None
     try:
@@ -669,9 +718,10 @@ def resolve_links(articles: list[dict], max_workers: int = _GOOGLE_RESOLVE_WORKE
             first, second = article["link"], None
             if original and original != article["link"]:
                 first, second = original, article["link"]
-            published, full_text, published_date = _fetch_page_info(first)
-            if second and ((published is None and published_date is None) or not full_text):
-                s_published, s_text, s_date = _fetch_page_info(second)
+            published, full_text, published_date = _fetch_page_info(first, article)
+            if second and ((published is None and published_date is None) or not full_text
+                           or _TRUNC_TAIL_RE.search(article.get("title", ""))):
+                s_published, s_text, s_date = _fetch_page_info(second, article)
                 if published is None and published_date is None:
                     published, published_date = s_published, s_date
                 full_text = full_text or s_text
