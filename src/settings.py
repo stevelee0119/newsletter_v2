@@ -30,6 +30,8 @@ CONFIG_OVERRIDE_ENV = "NEWSLETTER_CONFIG_OVERRIDE"
 
 # 기본 config.yaml에는 없지만 코드가 읽는 최상위 선택 키 — 덮어쓰기 파일에 있어도 오타로 보지 않는다
 OPTIONAL_KEYS = frozenset({
+    "claude_classify_attempts",
+    "claude_classify_retry_delay",
     "classify_effort",
     "classify_max_tokens",
     "classify_thinking",
