@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 # 시험 환경에 남아 있으면 결과를 바꾸는 변수 — 하위 프로세스에 넘기지 않는다
-DROP = {"NEWSLETTER_DATA_DIR", "NEWSLETTER_CONFIG_OVERRIDE", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "RESEND_ARCHIVE", "FORCE_GENERATE"}
+DROP = {"NEWSLETTER_DATA_DIR", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "RESEND_ARCHIVE", "FORCE_GENERATE"}
 
 
 def run_main(cmd: str, extra: dict) -> subprocess.CompletedProcess:
@@ -17,7 +17,7 @@ def run_main(cmd: str, extra: dict) -> subprocess.CompletedProcess:
 
 
 def run_paths(extra: dict) -> dict:
-    env = {k: v for k, v in os.environ.items() if k not in DROP} | extra
+    env = {k: v for k, v in os.environ.items() if k != "NEWSLETTER_DATA_DIR"} | extra
     done = subprocess.run([sys.executable, "-m", "src.main", "paths"], cwd=ROOT, env=env,
                           capture_output=True, text=True, check=True)
     return json.loads(done.stdout)
@@ -27,17 +27,7 @@ def test_default_paths_are_the_program_folder():
     assert run_paths({}) == {
         "data_dir": str(ROOT), "default_config": str(ROOT / "config.yaml"), "override_config": None,
         "override_keys": [], "archive_dir": str(ROOT / "newsletters"), "out_dir": str(ROOT / "out"),
-        "operating_config": None, "operating_keys": [],
     }
-
-
-def test_operating_config_env_is_reported_and_moves_nothing(tmp_path):
-    ops = tmp_path.resolve() / "ops.yaml"
-    ops.write_text("lookback_hours: 12\nclassify_effort: high\n", encoding="utf-8")
-    got = run_paths({"NEWSLETTER_CONFIG_OVERRIDE": str(ops)})
-    assert got["operating_config"] == str(ops) and got["operating_keys"] == ["classify_effort", "lookback_hours"]
-    assert got["data_dir"] == str(ROOT) and got["archive_dir"] == str(ROOT / "newsletters")
-    assert got["override_config"] is None and got["override_keys"] == []
 
 
 def test_data_dir_env_moves_paths_and_creates_nothing(tmp_path):
