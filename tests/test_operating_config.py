@@ -82,3 +82,18 @@ def test_operating_curation_values():
 def test_default_config_leaves_curation_off():
     assert _default()["curation"] == {"enabled": False, "total_limit": 60}
     assert _default()["coverage_audit"]["max_additions"] == 20 and _default()["section_limits"] == {}
+
+
+def test_operating_setup_rests_on_weekends():
+    """이 저장소의 매일 발송은 토·일(KST)을 쉰다(2026-12-26 사용자 지시) — 요일 번호는 0=월 … 6=일."""
+    from src.rest_days import rest_weekdays
+
+    assert rest_weekdays(_operating()) == frozenset({5, 6})
+
+
+def test_default_config_publishes_every_day():
+    """불러 쓰는 실행은 기본 설정으로 돈다 — 쉬는 요일이 없어 이전처럼 매일 낸다."""
+    from src.rest_days import rest_weekdays
+
+    assert _default()["rest_weekdays"] == []
+    assert rest_weekdays(_default()) == frozenset()

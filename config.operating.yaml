@@ -36,3 +36,8 @@ coverage_audit:
   enabled: true
   max_pool: 2000
   max_additions: 5
+
+# 주말 쉼(2026-12-26 사용자 지시) — 한국 시각 토·일요일에는 만들지도 보내지도 않는다(5=토, 6=일). 월요일 호가
+# 금요일 아침부터 월요일 아침까지(72시간)의 기사를 함께 싣는다. 쉬는 날에 한 번만 내려면 Actions의 수동 실행에서
+# run_on_rest_day를 켠다. 다시 매일 내려면 이 키를 지운다.
+rest_weekdays: [5, 6]
