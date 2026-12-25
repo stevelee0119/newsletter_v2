@@ -28,7 +28,7 @@ def _generate_with(monkeypatch, tmp_path, capsys, stats_update: dict, actions: s
     monkeypatch.setattr(M, "OUT_DIR", tmp_path / "out")
     article = {"title": "기사", "link": "https://example.invalid/1", "source": "매체", "keyword": "군사법원",
                "category": "defense"}
-    monkeypatch.setattr(M, "_load_config", lambda: {"classify_provider": "anthropic", "frontpage": {"enabled": False}})
+    monkeypatch.setattr(M, "_load_config", lambda: {"classify_provider": "anthropic"})
     monkeypatch.setattr(M, "collect_all", lambda config: [dict(article)])
     monkeypatch.setattr(M, "expand_dynamic", lambda articles, config, *a, **k: [])
     monkeypatch.setattr(M, "fetch_expert_posts", lambda config, *a, **k: [])
@@ -37,7 +37,6 @@ def _generate_with(monkeypatch, tmp_path, capsys, stats_update: dict, actions: s
     monkeypatch.setattr(M, "final_duplicate_check", lambda sections, config: sections)
     monkeypatch.setattr(M, "find_uncovered", lambda *a, **k: [])
     monkeypatch.setattr(M, "fetch_schedules", lambda *a, **k: [])
-    monkeypatch.setattr(M, "fetch_frontpages", lambda *a, **k: None)
 
     def fake_classify(candidates, config, stats=None, recent_titles=None):
         assert stats is not None, "generate()가 stats를 넘겨야 쓴 모델을 알 수 있다"

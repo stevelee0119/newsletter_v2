@@ -138,3 +138,29 @@ def test_send_fails_the_run_when_telegram_rejects_the_message(tmp_path, monkeypa
     with pytest.raises(RuntimeError, match="텔레그램 발송이 실패했습니다"):
         M.send()
     assert len(sent) == 1  # 400은 재시도하지 않는다
+
+
+def test_frontpage_command_is_gone(monkeypatch, capsys):
+    """조간 1면 톱 기능을 삭제하면서 시험용 명령 `python -m src.main frontpage`도 없앴다 — 모르는 명령으로 끝난다."""
+    import pytest
+    import requests
+
+    from src import main as M
+
+    class _NotFound:
+        status_code = 404
+        text = ""
+
+    monkeypatch.setattr(requests, "get", lambda url, *a, **k: _NotFound())  # 삭제 전 코드가 실제 요청을 내지 않게
+    monkeypatch.setattr(M, "_load_config", lambda: {"frontpage": {"timeout_seconds": 1, "papers": []}})
+    monkeypatch.setattr(sys, "argv", ["main", "frontpage"])
+    with pytest.raises(SystemExit) as stopped:
+        M.main()
+    assert stopped.value.code == 2 and "unknown command: frontpage" in capsys.readouterr().err
+
+
+def test_default_config_has_no_frontpage_key():
+    import yaml
+
+    default = yaml.safe_load((Path(__file__).resolve().parent.parent / "config.yaml").read_text(encoding="utf-8"))
+    assert "frontpage" not in default

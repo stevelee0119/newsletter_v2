@@ -61,27 +61,6 @@ def _join_subsections(parts: list[list[str]]) -> list[str]:
     return out
 
 
-def frontpage_lines(frontpages: dict | None, number: str = "7️⃣") -> list[str]:
-    """조간 1면 톱 섹션(기본 7️⃣). 수집하지 못한 신문은 추측 없이 '확인 못 함'."""
-    if frontpages is None:
-        return []
-    out = [f"{number} 📰 오늘의 조간 1면 톱"]
-    items = frontpages.get("items") or []
-    if frontpages.get("sunday"):
-        out.append("• (일요일 — 조간 미발행)")
-    elif items and not any(i.get("title") for i in items):
-        out.append("• (오늘자 지면 목록을 확인하지 못함 — 휴간일이거나 출처 접속 실패)")
-    else:
-        for i in items:
-            if i.get("title"):
-                out.append(f"• {i['name']} | {_one_line(i['title'])}")
-                if i.get("link"):
-                    out.append(i["link"])
-            else:
-                out.append(f"• {i['name']} | 확인 못 함")
-    return out
-
-
 _NUMBERS = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣"]
 
 
@@ -105,13 +84,12 @@ def format_newsletter(
     sections: dict[str, list[dict]],
     config: dict,
     now: datetime,
-    frontpages: dict | None = None,
     schedules: list[dict] | None = None,
 ) -> str:
     """발송용 플레인 텍스트 뉴스레터 생성 — 변호사 수작업본(2026-12-14~18)의 섹션 구성·표기를 따른다.
 
     번호는 실제로 실린 섹션 순서대로 매긴다(평석·칼럼 섹션이 비면 생략하고 뒤 번호를 당김).
-    schedules: schedules.fetch_schedules 결과(오늘의 주요 일정), frontpages: 조간 1면 톱.
+    schedules: schedules.fetch_schedules 결과(오늘의 주요 일정).
     """
     # (제목, 본문, 제목 다음 빈 줄 여부) — 수작업본은 특검·국방·법조·일정 섹션 제목 뒤에만 한 칸 띄운다.
     blocks: list[tuple[str, list[str], bool]] = []
@@ -142,9 +120,6 @@ def format_newsletter(
         blocks.append(("🖋️ 법조 관련 평석, 칼럼 등", _bullets(sections["law_commentary"], config), False))
     blocks.append(("⚖️ 오늘의 주요 판결", bullets_or_none("rulings"), False))
     blocks.append(("🗓️ 오늘의 주요 일정 종합", schedule_lines(schedules, config), True))
-    fp = frontpage_lines(frontpages, _NUMBERS[len(blocks)])
-    if fp:
-        blocks.append((fp[0].split(" ", 1)[1], fp[1:], True))
 
     # 대제목(1️⃣…) 섹션이 끝나면 빈 줄 2개, 소제목([국방 일반] 등)이 끝나면 1개 — 수작업본 간격.
     out: list[str] = [f"🗞️ [{_header_date(now)} 국방·법무 주요 뉴스 브리핑] 🗞️", ""]

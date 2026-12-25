@@ -8,7 +8,7 @@ import yaml
 from src import settings as S
 
 ROOT = Path(__file__).parent.parent
-DEFAULT = "lookback_hours: 24\nkeywords:\n  defense: [국방부]\nfrontpage:\n  enabled: true\n"
+DEFAULT = "lookback_hours: 24\nkeywords:\n  defense: [국방부]\ncoverage_audit:\n  enabled: true\n"
 
 
 def program(tmp_path: Path) -> Path:
@@ -55,9 +55,9 @@ def test_missing_data_dir_is_an_error_and_is_not_created(tmp_path):
 
 
 def test_override_replaces_top_level_keys_only(tmp_path):
-    cfg = S.load_config(with_override(tmp_path, "lookback_hours: 12\nfrontpage:\n  timeout_seconds: 5\n"))
+    cfg = S.load_config(with_override(tmp_path, "lookback_hours: 12\ncoverage_audit:\n  max_pool: 5\n"))
     assert cfg["lookback_hours"] == 12
-    assert cfg["frontpage"] == {"timeout_seconds": 5}  # 통째로 바뀐다(깊은 병합 아님)
+    assert cfg["coverage_audit"] == {"max_pool": 5}  # 통째로 바뀐다(깊은 병합 아님)
     assert cfg["keywords"] == {"defense": ["국방부"]}  # 적지 않은 항목은 기본값
 
 
@@ -119,12 +119,12 @@ def test_empty_operating_env_counts_as_unset(tmp_path, value):
 
 
 def test_operating_override_replaces_top_level_keys(tmp_path):
-    p = with_operating(tmp_path, "lookback_hours: 12\nfrontpage:\n  timeout_seconds: 5\n")
+    p = with_operating(tmp_path, "lookback_hours: 12\ncoverage_audit:\n  max_pool: 5\n")
     assert p.operating_config == p.root / "ops.yaml"  # 상대 경로는 프로그램 폴더 기준
     cfg = S.load_config(p)
-    assert cfg["lookback_hours"] == 12 and cfg["frontpage"] == {"timeout_seconds": 5}  # 통째로
+    assert cfg["lookback_hours"] == 12 and cfg["coverage_audit"] == {"max_pool": 5}  # 통째로
     assert cfg["keywords"] == {"defense": ["국방부"]}
-    assert S.read_operating(p) == {"lookback_hours": 12, "frontpage": {"timeout_seconds": 5}}
+    assert S.read_operating(p) == {"lookback_hours": 12, "coverage_audit": {"max_pool": 5}}
     assert (p.data_dir, p.archive_dir, p.override_config) == (p.root, p.root / "newsletters", None)  # 위치는 그대로
 
 
@@ -144,13 +144,13 @@ def test_data_folder_override_wins_over_operating_override(tmp_path):
     data = tmp_path / "data"
     data.mkdir()
     (data / "config.yaml").write_text("lookback_hours: 6\n", encoding="utf-8")
-    p = with_operating(tmp_path, "lookback_hours: 12\nfrontpage:\n  enabled: false\n",
+    p = with_operating(tmp_path, "lookback_hours: 12\ncoverage_audit:\n  enabled: false\n",
                        {"NEWSLETTER_DATA_DIR": str(data)})
     cfg = S.load_config(p)
     assert cfg["lookback_hours"] == 6  # 두 층이 모두 있으면 데이터 폴더가 이긴다
-    assert cfg["frontpage"] == {"enabled": False}  # 데이터 폴더가 적지 않은 키는 운영 파일 값
+    assert cfg["coverage_audit"] == {"enabled": False}  # 데이터 폴더가 적지 않은 키는 운영 파일 값
     assert S.read_override(p) == {"lookback_hours": 6}  # 데이터 폴더 덮어쓰기 보고는 그 폴더 것만
-    assert S.read_operating(p) == {"lookback_hours": 12, "frontpage": {"enabled": False}}
+    assert S.read_operating(p) == {"lookback_hours": 12, "coverage_audit": {"enabled": False}}
 
 
 def test_operating_override_warns_about_unknown_keys_and_keeps_defaults_for_nulls(tmp_path, caplog):

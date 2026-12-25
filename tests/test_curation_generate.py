@@ -1,4 +1,4 @@
-"""기사 엄선의 총량 상한이 생성 흐름 끝에서 지켜지는지 — 가짜 단계로 generate()를 돌려 발송본을 본다."""
+"""생성 흐름(generate)의 끝단을 가짜 단계로 돌려 발송본을 본다 — 기사 엄선의 총량 상한, 발송본의 섹션 구성."""
 import json
 import logging
 
@@ -18,7 +18,7 @@ def _article(title, **extra):
 
 
 def _run(monkeypatch, tmp_path, config, posts=0, audit_adds=0):
-    """generate()를 돌려 (발송본, 로그에 쓸 caplog 없이) 발송본 글과 trace를 돌려준다."""
+    """generate()를 가짜 단계로 돌려 (발송본 글, trace, 수집 호출 기록)을 돌려준다."""
     monkeypatch.setattr(M, "ARCHIVE_DIR", tmp_path / "newsletters")
     monkeypatch.setattr(M, "OUT_DIR", tmp_path / "out")
     articles = [_article(f"{key}-{i}") for key, n in SIZES.items() for i in range(n)]
@@ -30,8 +30,7 @@ def _run(monkeypatch, tmp_path, config, posts=0, audit_adds=0):
         collected.append(1)
         return [dict(a) for a in articles]
 
-    monkeypatch.setattr(M, "_load_config", lambda: {"classify_provider": "anthropic", "frontpage": {"enabled": False},
-                                                    **config})
+    monkeypatch.setattr(M, "_load_config", lambda: {"classify_provider": "anthropic", **config})
     monkeypatch.setattr(M, "collect_all", collect)
     monkeypatch.setattr(M, "expand_dynamic", lambda articles, config, *a, **k: [])
     monkeypatch.setattr(M, "dedupe", lambda arts, config, over_limit, merged: list(arts))
@@ -44,7 +43,6 @@ def _run(monkeypatch, tmp_path, config, posts=0, audit_adds=0):
     monkeypatch.setattr(M, "audit_pool", lambda arts, config: [])
     monkeypatch.setattr(M, "find_uncovered", lambda *a, **k: [("defense_general", a) for a in extra])
     monkeypatch.setattr(M, "fetch_schedules", lambda *a, **k: [])
-    monkeypatch.setattr(M, "fetch_frontpages", lambda *a, **k: None)
 
     def fake_classify(candidates, config, stats=None, recent_titles=None):
         sections = {key: [] for key in SECTION_KEYS}
@@ -107,3 +105,23 @@ def test_no_trim_and_no_extra_trace_stage_without_a_total_limit(monkeypatch, tmp
     text, trace, _ = _run(monkeypatch, tmp_path, config, posts=2)
     assert len(_links(text)) == 22
     assert "총량 상한 제외" not in {row["stage"] for row in trace}
+
+
+def test_newsletter_has_no_front_page_section_even_with_a_leftover_setting(monkeypatch, tmp_path):
+    """'오늘의 조간 1면 톱' 기능은 삭제됐다(2026-12-25 사용자 지시). 불러 쓰는 쪽 덮어쓰기 파일에 frontpage가
+    남아 있어도 신문 지면을 읽지 않고 섹션도 싣지 않는다 — 발송본은 '오늘의 주요 일정 종합'에서 끝난다."""
+    import requests
+
+    asked = []
+
+    class _NotFound:
+        status_code = 404
+        text = ""
+
+    monkeypatch.setattr(requests, "get", lambda url, *a, **k: asked.append(url) or _NotFound())
+    leftover = {"frontpage": {"enabled": True, "timeout_seconds": 1, "papers": [{"name": "조선일보", "oid": "023"}]}}
+    text, _, _ = _run(monkeypatch, tmp_path, leftover)
+    assert asked == [], "삭제한 기능이 신문 지면을 요청했다"
+    assert "조간 1면 톱" not in text
+    headings = [line for line in text.splitlines() if "\u20e3" in line[:4]]
+    assert headings and headings[-1].endswith("오늘의 주요 일정 종합")

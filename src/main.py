@@ -4,7 +4,6 @@
     python -m src.main generate   # 수집 -> 중복제거 -> 분류 -> 조판, 파일 산출
     python -m src.main send       # 생성된 산출물을 즉시 발송
     python -m src.main run        # generate + send (로컬 테스트용)
-    python -m src.main frontpage  # 조간 1면 톱만 수집해 출력 (발송·파일 생성 없음, 시험용)
     python -m src.main paths      # 설정·발송본·산출물 위치를 JSON 한 줄로 출력 (파일 생성 없음)
 
 환경변수 NEWSLETTER_DATA_DIR을 지정하면 newsletters/·out/을 그 폴더에 두고, 그 폴더의 config.yaml(선택)에
@@ -35,8 +34,7 @@ from .dedupe import dedupe, final_duplicate_check, gemini_content_dedupe
 from .dynamic import expand as expand_dynamic
 from .deliver import send_telegram
 from .expert_feeds import fetch_expert_posts, one_per_feed
-from .format_newsletter import format_newsletter, frontpage_lines
-from .frontpage import fetch_frontpages
+from .format_newsletter import format_newsletter
 from .schedules import fetch_schedules
 from .settings import load_config, read_operating, read_override, resolve_paths
 
@@ -59,7 +57,8 @@ def _archive_path(now: datetime) -> Path:
     return ARCHIVE_DIR / f"{now.strftime('%Y-%m-%d')}.md"
 
 
-# 기사 줄이 아닌 '• ' 줄: 일정·고정 링크('• 라벨 : 링크'·'• 라벨 : 확인 못 함'), 1면 톱('• 신문명 | 제목'), 안내문('• (…')
+# 기사 줄이 아닌 '• ' 줄: 일정·고정 링크('• 라벨 : 링크'·'• 라벨 : 확인 못 함'), 안내문('• (…'),
+# 그리고 조간 1면 톱('• 신문명 | 제목') — 이 섹션은 2026-12-25에 없앴지만 그 전 발송본에는 남아 있다.
 _NON_ARTICLE_LINE = re.compile(r" : (?:https?://\S+|확인 못 함)\s*$|^• [^\s|]+ \| |^• \(")
 
 
@@ -67,7 +66,7 @@ def _recent_titles(today_name: str, days: int) -> list[str]:
     """최근 days일(달력 기준, 당일 파일 제외) 발송본의 기사 제목 — 3단계 분류의 재보도 판단용(규칙 5).
 
     생성이 며칠 빠져도 더 오래된 호를 끌어오지 않도록 파일 개수가 아니라 날짜로 거른다. 제목에 ' : '나 '|'가
-    들어간 기사도 남기도록 일정·1면 톱 줄은 형식으로 가려낸다(Sourcery PR #10 지적).
+    들어간 기사도 남기도록 일정 줄과 예전 발송본의 1면 톱 줄은 형식으로 가려낸다(Sourcery PR #10 지적).
     """
     if days <= 0 or not ARCHIVE_DIR.exists():
         return []
@@ -286,18 +285,12 @@ def generate(force: bool = False) -> bool:
     _write_trace(stages)
 
     try:
-        frontpages = fetch_frontpages(config, now)
-    except Exception as e:  # 1면 섹션 실패가 뉴스레터 생성을 막지 않도록
-        log.warning("조간 1면 톱 수집 실패 — 섹션 생략: %s", e)
-        frontpages = None
-
-    try:
         schedules = fetch_schedules(config, now)
     except Exception as e:  # 일정 섹션 실패가 뉴스레터 생성을 막지 않도록
         log.warning("오늘의 주요 일정 수집 실패 — 고정 링크만 표기: %s", e)
         schedules = []
 
-    full_text = format_newsletter(sections, config, now, frontpages, schedules)
+    full_text = format_newsletter(sections, config, now, schedules)
 
     OUT_DIR.mkdir(exist_ok=True)
     ARCHIVE_DIR.mkdir(exist_ok=True)
@@ -336,9 +329,6 @@ def main() -> None:
         generate(force=force)
     elif cmd == "send":
         send()
-    elif cmd == "frontpage":
-        fp = fetch_frontpages(_load_config(), datetime.now(KST))
-        print("\n".join(frontpage_lines(fp)) or "(frontpage 비활성화)")
     elif cmd == "paths":
         print(json.dumps({
             "data_dir": str(PATHS.data_dir),

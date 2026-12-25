@@ -69,8 +69,7 @@
                       └ 보충 매체(국방일보) 추가(국방 분야 기사가 3건 미만일 때만) + 전문 블로그(블로그별 1건) 합류
                       └ (선택) 기사 엄선의 총량 상한(curation.total_limit): 위 단계가 모두 끝난 뒤 전문 블로그 글까지 세어, 넘는 만큼 각 섹션의 뒤 순위부터 제외
                       └ 기사별 도달 단계 기록(out/trace.json → 워크플로 아티팩트 selection-trace, 14일 보관)
-  → 6. frontpage    : 네이버 신문보기에서 10개 조간 A1면 첫 기사 수집(약 3초, 실패해도 계속)
-                      └ schedules : 정형 일정 기사(뉴시스·뉴스1·경향 등) 검색(실패해도 계속)
+  → 6. schedules    : 정형 일정 기사(뉴시스·뉴스1·경향 등) 검색(실패해도 계속)
   → 7. format       : 수작업본 포맷(+ 고정 링크)으로 조판 → newsletters/YYYY-MM-DD.md 커밋(플레인 텍스트)
   → 8. deliver      : 생성 완료 즉시 텔레그램 발송(HTML 진하게 표시, 대기 없음)
 ```
@@ -85,7 +84,6 @@
 4. 🖋️ 법조 관련 평석, 칼럼 등 (해당 기사 있을 때만)
 5. ⚖️ 오늘의 주요 판결
 6. 🗓️ 오늘의 주요 일정 종합 — 법조(뉴시스)·국회(뉴스1)·정치·정부(뉴스1)·사회(뉴시스)·인사(경향), 월요일은 법률신문 이번주 법조 일정, + 주요사설
-7. 📰 오늘의 조간 1면 톱 — 조선·중앙·동아·매경·한경·국민·한겨레·서울·경향·세계 순, 네이버 신문보기의 오늘자 A1면 첫 기사(못 찾으면 "확인 못 함", 일요일은 미발행 표기)
 
 ## 프로젝트 구조
 
@@ -107,10 +105,9 @@ newsletter_v2/
 │   ├── schedules.py                # 오늘의 주요 일정 정형 기사 검색
 │   ├── dedupe.py                   # 1차 로컬 중복 제거 + 2차 Gemini 본문 기반 중복·과거 기사 필터 + 최종 중복 점검
 │   ├── classify.py                 # 3단계 분류 (Claude 경로·Gemini 경로, 재전송·공급자 대체)
-│   ├── frontpage.py                # 조간 1면 톱 수집 (네이버 신문보기 A1면 첫 기사)
 │   ├── format_newsletter.py        # 뉴스레터 조판 (고정 링크 포함, 플레인 텍스트)
 │   ├── deliver.py                  # 텔레그램 발송 (분할·HTML 진하게 표시·재시도)
-│   └── main.py                     # 오케스트레이션 (generate / send / run / frontpage / paths)
+│   └── main.py                     # 오케스트레이션 (generate / send / run / paths)
 ├── scripts/
 │   ├── build_site.py               # 정적 웹 아카이브·키워드 검색 색인·RSS 피드 빌더 (pages.yml이 사용)
 │   ├── eval_models.py              # AI 모델 비교 실측 (발송·커밋 없음, out/eval/에 보고서)
@@ -263,7 +260,6 @@ python -m src.main run
 | `source_blocklist` | 수집에서 제외할 언론사 (`major_media_only: false`일 때) |
 | `schedules` | 오늘의 주요 일정 기사 목록(검색어·제목 형식·매체·요일·언론사 RSS) |
 | `fixed_links` | 뉴스레터 말미에 고정으로 붙는 링크 |
-| `frontpage` | 조간 1면 톱 섹션 — `enabled`(끄기), `timeout_seconds`(요청당 타임아웃), `total_deadline_seconds`(1면 수집 전체 기한, 기본 45초), `papers`(신문명·네이버 언론사 코드 `oid`, 적은 순서대로 표기) |
 
 실행 시각은 [`.github/workflows/newsletter.yml`](.github/workflows/newsletter.yml)의 cron으로 조정합니다. 당일분을 텔레그램으로 다시 보내려면 수동 실행에서 `force=false`, `resend=true`를 고릅니다.
 
