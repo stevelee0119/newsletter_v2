@@ -19,6 +19,7 @@ import os
 import statistics
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -46,8 +47,10 @@ JUDGE_EFFORT = os.environ.get("EVAL_JUDGE_EFFORT", "high")
 
 # 단가(USD / 100만 토큰, 입력·출력). Gemini 사고 토큰은 출력 단가로 과금된다.
 PRICES = {
+    "claude-sonnet-5-6": (2.0, 10.0),
     "claude-sonnet-5-5": (2.0, 10.0),
     "claude-haiku-5-5": (0.1, 0.5),
+    "claude-opus-5-6": (4.0, 20.0),
     "claude-opus-5-5": (4.0, 20.0),
     "claude-fable-5-2": (8.0, 40.0),
     "claude-fable-5": (10.0, 50.0),
@@ -56,13 +59,22 @@ PRICES = {
     "gemini-3.8-flash": (0.75, 3.75),  # 2026-12-31까지. 이후 1.5/7.5
     "gemini-4-hydrogen": (1.5, 7.5),
 }
+# 캐시 읽기 단가의 입력 단가 대비 배율(표에 없는 모델은 0.1). 캐시 쓰기는 모든 모델 1.25배(5분 캐시).
+CACHE_READ = {
+    "claude-fable-5-2": 0.025, "claude-fable-5-1": 0.025,
+    "claude-opus-5-6": 0.05, "claude-opus-5-5": 0.05, "claude-sonnet-5-6": 0.05, "claude-sonnet-5-5": 0.05,
+}
 
-STAGE2 = {
+ALL_STAGE2 = {
     "G-flash": {"gemini_model": "gemini-3.8-flash"},
     "G-hydrogen": {"gemini_model": "gemini-4-hydrogen"},
 }
-STAGE3 = {
-    # input: "G" = 2단계(G-flash #1) 통과 후보, "raw" = 2단계 생략(1단계 결과를 바로 3단계에)
+# 3단계 입력 종류("G"·"H")를 만드는 2단계 조건(1회차 결과를 쓴다)
+S2_FOR_INPUT = {"G": "G-flash", "H": "G-hydrogen"}
+_CLAUDE_56 = {"classify_provider": "anthropic", "classify_thinking": "adaptive", "classify_effort": "high", "classify_max_tokens": 64000}
+ALL_STAGE3 = {
+    # input: "G" = 2단계(G-flash #1) 통과 후보, "H" = 2단계(G-hydrogen #1) 통과 후보,
+    #        "raw" = 2단계 생략(1단계 결과를 바로 3단계에)
     "S-off": {"input": "G", "classify_provider": "anthropic", "model": "claude-sonnet-5-5"},  # 현행
     "S-low": {"input": "G", "classify_provider": "anthropic", "model": "claude-sonnet-5-5", "classify_thinking": "adaptive", "classify_effort": "low", "classify_max_tokens": 32000},
     "S-medium": {"input": "G", "classify_provider": "anthropic", "model": "claude-sonnet-5-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
@@ -78,25 +90,53 @@ STAGE3 = {
     "raw-S-medium": {"input": "raw", "classify_provider": "anthropic", "model": "claude-sonnet-5-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
     "raw-O-medium": {"input": "raw", "classify_provider": "anthropic", "model": "claude-opus-5-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
     "raw-GN-medium": {"input": "raw", "classify_provider": "gemini", "gemini_classify_model": "gemini-4-neon", "gemini_classify_thinking_level": "MEDIUM"},
+    # Claude 5.6 후보(2026-12-25 사용자 지시): 사고를 끌 수 없고 effort 기본값이 medium이라 둘 다 명시한다
+    "O56-high": {"input": "G", "model": "claude-opus-5-6", **_CLAUDE_56},
+    "S56-high": {"input": "G", "model": "claude-sonnet-5-6", **_CLAUDE_56},
 }
 
-# EVAL_SET=confirm: Neon 확정 전 확인 측정(2026-12-12 사용자 결정 "Neon으로 가자")
-if os.environ.get("EVAL_SET") == "confirm":
-    STAGE2 = {k: v for k, v in STAGE2.items() if k == "G-flash"}
-    STAGE3 = {k: STAGE3[k] for k in ("GN-medium", "raw-GN-medium", "raw-O-medium")}
 
-# EVAL_SET=stage2: 2단계 flash 대 hydrogen 비교(2026-12-12 사용자 지시 "둘다진행").
-# 각 2단계 1회차 결과를 운영 3단계(Neon)에 넣고, 3단계 심사는 2단계 이전 전체 후보(raw) 기준으로 해
-# 2단계가 잘못 뺀 중요 기사(중요 누락)와 놓친 과거 기사(과거 잔존)가 점수에 들어가게 한다.
-E2E = os.environ.get("EVAL_SET") == "stage2"
-if E2E:
-    _neon = {"classify_provider": "gemini", "gemini_classify_model": "gemini-4-neon", "gemini_classify_thinking_level": "MEDIUM"}
-    STAGE3 = {"GN-after-flash": {"input": "G", **_neon}, "GN-after-hydrogen": {"input": "H", **_neon}}
+@dataclass(frozen=True)
+class EvalSet:
+    """측정 묶음 하나: 돌릴 조건과 흐름."""
+    stage2: dict
+    stage3: dict
+    e2e: bool = False           # 3단계 심사를 2단계 이전 전체 후보 기준으로 한다
+    judge_stage2: bool = True   # 2단계 판정(그룹·과거 기사)을 따로 채점한다
+    stage2_once: bool = False   # 2단계를 반복하지 않고 1회만 돌린다
+    prod_input: bool = False    # 2단계 입력을 운영(src/main.py generate)과 같은 순서로 만든다
 
 
-def cost(model: str, inp: int, out: int) -> float:
+def select_set(name: str | None) -> EvalSet:
+    """EVAL_SET 값 → 측정 묶음. 모르는 값·빈 값은 전체 조건(full)."""
+    if name == "confirm":  # Neon 확정 전 확인 측정(2026-12-12 사용자 결정 "Neon으로 가자")
+        return EvalSet({"G-flash": ALL_STAGE2["G-flash"]},
+                       {k: ALL_STAGE3[k] for k in ("GN-medium", "raw-GN-medium", "raw-O-medium")})
+    if name == "stage2":
+        # 2단계 flash 대 hydrogen 비교(2026-12-12 사용자 지시 "둘다진행").
+        # 각 2단계 1회차 결과를 운영 3단계(Neon)에 넣고, 3단계 심사는 2단계 이전 전체 후보(raw) 기준으로 해
+        # 2단계가 잘못 뺀 중요 기사(중요 누락)와 놓친 과거 기사(과거 잔존)가 점수에 들어가게 한다.
+        neon = {k: v for k, v in ALL_STAGE3["GN-medium"].items() if k != "input"}
+        return EvalSet(dict(ALL_STAGE2),
+                       {"GN-after-flash": {"input": "G", **neon}, "GN-after-hydrogen": {"input": "H", **neon}}, e2e=True)
+    if name == "claude":
+        # 현행 Neon 대 Claude Opus 5.6·Sonnet 5.6(2026-12-25 사용자 지시). 질문이 3단계 모델이므로 2단계는
+        # 운영 모델(hydrogen)로 1회만 돌려 세 조건이 같은 후보를 쓰고, 2단계 판정은 채점하지 않는다.
+        return EvalSet({"G-hydrogen": ALL_STAGE2["G-hydrogen"]},
+                       {k: {**ALL_STAGE3[k], "input": "H"} for k in ("GN-medium", "O56-high", "S56-high")},
+                       judge_stage2=False, stage2_once=True, prod_input=True)
+    return EvalSet(dict(ALL_STAGE2), dict(ALL_STAGE3))
+
+
+SET = select_set(os.environ.get("EVAL_SET"))
+STAGE2, STAGE3, E2E = SET.stage2, SET.stage3, SET.e2e
+
+
+def cost(model: str, inp: int, out: int, cache_write: int = 0, cache_read: int = 0) -> float:
+    """호출 비용(USD). inp는 캐시에 걸리지 않은 입력, cache_write·cache_read는 캐시에 쓰고 읽은 입력 토큰."""
     pin, pout = PRICES.get(model, (0.0, 0.0))
-    return round(inp * pin / 1e6 + out * pout / 1e6, 5)
+    billed_in = inp + cache_write * 1.25 + cache_read * CACHE_READ.get(model, 0.1)
+    return round(billed_in * pin / 1e6 + out * pout / 1e6, 5)
 
 
 def payload(cands: list[dict]) -> list[dict]:
