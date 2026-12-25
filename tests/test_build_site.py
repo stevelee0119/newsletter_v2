@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import struct
 import xml.etree.ElementTree as ET
 
 from scripts import build_site as B
@@ -146,6 +147,31 @@ def test_build_site_generates_pages_search_rss_and_sitemap(tmp_path):
     assert "https://example.github.io/nl/" in locs
     assert "https://example.github.io/nl/rss.html" in locs
     assert "https://example.github.io/nl/issues/2026-12-25.html" in locs
+
+
+def test_every_page_has_share_cover(tmp_path):
+    archive = tmp_path / "newsletters"
+    archive.mkdir(parents=True)
+    (archive / "2026-12-24.md").write_text(SAMPLE_OLD, encoding="utf-8")
+    (archive / "2026-12-25.md").write_text(SAMPLE_NEW, encoding="utf-8")
+    out = tmp_path / "site"
+    B.build_site(archive, out, site_url="https://example.github.io/nl/")
+
+    pages = [out / "index.html", out / "rss.html", *sorted((out / "issues").glob("*.html"))]
+    assert len(pages) == 4
+    for page in pages:
+        text = page.read_text(encoding="utf-8")
+        assert '<meta property="og:image" content="https://example.github.io/nl/og-cover.png">' in text
+        assert '<meta name="twitter:image" content="https://example.github.io/nl/og-cover.png">' in text
+        assert '<meta name="twitter:card" content="summary_large_image">' in text
+        assert f'<meta property="og:image:alt" content="{B.COVER_ALT}">' in text
+        assert '<meta property="og:image:width" content="1200">' in text
+        assert '<meta property="og:image:height" content="630">' in text
+
+    # 배포 결과물에 그림이 들어 있고, 실제 크기가 메타 태그와 같다
+    data = (out / "og-cover.png").read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    assert struct.unpack(">II", data[16:24]) == (B.COVER_WIDTH, B.COVER_HEIGHT)
 
 
 def test_build_site_handles_empty_archive(tmp_path):

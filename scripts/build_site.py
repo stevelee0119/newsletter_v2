@@ -12,6 +12,7 @@ import html
 import json
 import os
 import re
+import shutil
 import sys
 import urllib.parse
 from dataclasses import dataclass
@@ -25,6 +26,14 @@ DEFAULT_SITE_URL = "https://stevelee0119.github.io/newsletter_v2"
 DEFAULT_REPO_URL = "https://github.com/stevelee0119/newsletter_v2"
 DEFAULT_STARTER_URL = "https://github.com/stevelee0119/newsletter_v2-starter"
 RSS_MAX_ITEMS = 30
+
+# 링크 공유 미리보기 표지(카카오톡·텔레그램·X 등). 원본은 같은 폴더의 og-cover.svg.
+# 카카오톡은 미리보기를 주소별로 보관하므로, 그림을 바꿀 때는 파일 이름도 바꾼다.
+COVER_FILE = "og-cover.png"
+COVER_PATH = Path(__file__).resolve().parent / "site_assets" / COVER_FILE
+COVER_WIDTH = 1200
+COVER_HEIGHT = 630
+COVER_ALT = "국방·법무 주요 뉴스 브리핑 표지"
 
 _ISSUE_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.md$")
 _SECTION_HEADERS = tuple(f"{n} " for n in ("1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣"))
@@ -626,6 +635,7 @@ def _page_shell(
     title: str,
     description: str,
     canonical_url: str,
+    cover_url: str,
     rss_url: str,
     root_prefix: str,
     repo_url: str,
@@ -636,6 +646,8 @@ def _page_shell(
     d = html.escape(description, quote=True)
     c = html.escape(canonical_url, quote=True)
     r = html.escape(rss_url, quote=True)
+    cover = html.escape(cover_url, quote=True)
+    cover_alt = html.escape(COVER_ALT, quote=True)
     repo = html.escape(repo_url, quote=True)
     rss_guide = html.escape(f"{root_prefix}rss.html", quote=True)
     feed = html.escape(f"{root_prefix}feed.xml", quote=True)
@@ -659,9 +671,16 @@ def _page_shell(
   <meta property="og:title" content="{t}">
   <meta property="og:description" content="{d}">
   <meta property="og:url" content="{c}">
-  <meta name="twitter:card" content="summary">
+  <meta property="og:image" content="{cover}">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="{COVER_WIDTH}">
+  <meta property="og:image:height" content="{COVER_HEIGHT}">
+  <meta property="og:image:alt" content="{cover_alt}">
+  <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="{t}">
   <meta name="twitter:description" content="{d}">
+  <meta name="twitter:image" content="{cover}">
+  <meta name="twitter:image:alt" content="{cover_alt}">
   <style>{_STYLE}</style>
 </head>
 <body>
@@ -757,6 +776,7 @@ def _render_issue_page(
         title=f"{issue.date_str} 국방·법무 주요 뉴스 브리핑",
         description=desc[:200],
         canonical_url=issue_url,
+        cover_url=f"{site_url}/{COVER_FILE}",
         rss_url=f"{site_url}/feed.xml",
         root_prefix="../",
         repo_url=repo_url,
@@ -779,6 +799,7 @@ def _render_index_page(
             title="국방·법무 주요 뉴스 브리핑 아카이브",
             description="국방·군 법무·법조 일간 뉴스 브리핑 웹 아카이브",
             canonical_url=f"{site_url}/",
+            cover_url=f"{site_url}/{COVER_FILE}",
             rss_url=f"{site_url}/feed.xml",
             root_prefix="",
             repo_url=repo_url,
@@ -867,6 +888,7 @@ def _render_index_page(
         title=f"국방·법무 주요 뉴스 브리핑 — 최신호 ({latest.date_str})",
         description=f"매일 아침 자동 생성되는 국방·군 법무·법조 뉴스 브리핑 아카이브 (총 {len(issues)}호, 최신 {latest.date_str})",
         canonical_url=f"{site_url}/",
+        cover_url=f"{site_url}/{COVER_FILE}",
         rss_url=f"{site_url}/feed.xml",
         root_prefix="",
         repo_url=repo_url,
@@ -945,6 +967,7 @@ def _render_rss_guide_page(
         title="RSS 구독 안내 — 국방·법무 주요 뉴스 브리핑",
         description="Feedly·Inoreader·슬랙·아웃룩에서 국방·법무 주요 뉴스 브리핑을 RSS로 매일 자동 구독하는 방법",
         canonical_url=f"{site_url}/rss.html",
+        cover_url=f"{site_url}/{COVER_FILE}",
         rss_url=rss_url,
         root_prefix="",
         repo_url=repo_url,
@@ -1025,6 +1048,7 @@ def build_site(
     issues_dir = out_dir / "issues"
     issues_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / ".nojekyll").write_text("", encoding="utf-8")
+    shutil.copyfile(COVER_PATH, out_dir / COVER_FILE)
 
     # issues는 최신순(index 0이 가장 최근)이므로 이전 호는 i+1, 다음 호는 i-1
     for i, issue in enumerate(issues):
