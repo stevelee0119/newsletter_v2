@@ -200,10 +200,3 @@ def _split_text(text: str, limit: int) -> list[str]:
         chunks.append(remaining[:cut].rstrip("\n"))
         remaining = remaining[cut:].lstrip("\n")
     return chunks
-
-
-# ---------------------------------------------------------------- 발송
-
-def deliver(full_text: str) -> bool:
-    """텔레그램으로 전문을 발송한다(유일한 발송 채널). 성공 여부를 반환."""
-    return send_telegram(full_text)

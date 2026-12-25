@@ -483,14 +483,6 @@ def _fetch_keyword_once(
     return articles, None, n_items
 
 
-def fetch_keyword(keyword: str, category: str, since: datetime) -> list[dict]:
-    """단일 키워드의 RSS를 조회해 기사 dict 목록을 반환."""
-    articles, err, _ = _fetch_keyword_once(keyword, category, since)
-    if err is not None:  # 개별 키워드 실패는 건너뜀
-        log.warning("RSS 수집 실패 (%s): %s", keyword, err)
-    return articles
-
-
 def _run_rss_jobs(
     jobs: list[tuple[str, str, str | None]], since: datetime, label: str
 ) -> tuple[list[dict], dict[tuple, int]]:

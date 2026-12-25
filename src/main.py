@@ -14,7 +14,7 @@ generate 산출물:
     newsletters/YYYY-MM-DD.md  — 저장소 커밋 대상(아카이브)
     out/newsletter.txt         — 텔레그램 발송용 전문
 당일 newsletters 파일이 이미 존재하면(이미 발송됨) 아무것도 생성하지 않고,
-send는 out/ 산출물이 없으면 no-op으로 종료한다(백업 크론 중복 발송 방지).
+send는 out/ 산출물이 없으면 no-op으로 종료한다(생성을 건너뛴 실행이 같은 호를 다시 보내지 않게).
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from .coverage import audit_pool, fill_from_fallback_media, find_uncovered
 from .collect import collect_all, filter_previously_sent, filter_resolved_freshness, resolve_links
 from .dedupe import dedupe, final_duplicate_check, gemini_content_dedupe
 from .dynamic import expand as expand_dynamic
-from .deliver import deliver
+from .deliver import send_telegram
 from .expert_feeds import fetch_expert_posts, one_per_feed
 from .format_newsletter import format_newsletter, frontpage_lines
 from .frontpage import fetch_frontpages
@@ -273,7 +273,7 @@ def send() -> None:
     if not (os.environ.get("TELEGRAM_BOT_TOKEN") and os.environ.get("TELEGRAM_CHAT_ID")):
         log.warning("텔레그램 설정 없음 — 발송 건너뜀 (생성물은 out/·newsletters/에 남음)")
         return
-    if not deliver(full_text):
+    if not send_telegram(full_text):
         raise RuntimeError("텔레그램 발송이 실패했습니다")
     log.info("발송 완료")
 
