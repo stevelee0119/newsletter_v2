@@ -20,3 +20,17 @@ classify_fallback: true
 claude_classify_attempts: 2
 
 # Neon으로 되돌리려면 newsletter.yml의 NEWSLETTER_CONFIG_OVERRIDE 줄을 지우면 된다(이 파일을 지울 때도 그 줄을 함께 지운다).
+
+# 기사 엄선(2026-12-25 사용자 결정) — 각 분야의 주요 뉴스·관심 뉴스만 싣고 뉴스 섹션 총량을 60건 이하로 둔다.
+# 섹션별 수는 정하지 않는다: 분류 모델이 엄선 기준과 총량을 받아 스스로 고르고, 모든 단계가 끝난 뒤에도 60건을
+# 넘으면 각 섹션의 순위가 낮은 기사부터 섹션 크기에 비례해 뺀다. 끄려면 enabled: false(이전처럼 통과한 기사를 모두 싣는다).
+curation:
+  enabled: true
+  total_limit: 60
+
+# 주제 누락 점검이 보태는 기사 수를 20 → 5로 줄인다(엄선과 같은 결정). 최상위 키는 통째로 덮어쓰이므로
+# enabled·max_pool도 기본 설정과 같은 값으로 함께 적는다(tests/test_operating_config.py가 확인).
+coverage_audit:
+  enabled: true
+  max_pool: 2000
+  max_additions: 5

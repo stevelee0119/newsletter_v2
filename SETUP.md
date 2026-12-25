@@ -172,6 +172,7 @@
 - **모델**: 이 저장소 매일 발송의 3단계 분류는 `config.operating.yaml`의 `classify_provider`(`anthropic`)·`model`(`claude-opus-5-6`)·`classify_thinking`·`classify_effort`·`classify_max_tokens`로 정합니다(실측한 조건과 같아야 하며 시험이 확인합니다 — 값을 바꾸면 `tests/test_operating_config.py`가 실패합니다). 기본값(불러 쓰는 실행·Claude 실패 시 대체 경로)은 `config.yaml`의 `classify_provider`(`gemini`)·`gemini_classify_model`(`gemini-4-neon`)·`gemini_classify_thinking_level`(`MEDIUM`), 2단계는 `gemini_model`. Neon으로 되돌리는 방법은 §3
 - **중복 판단 민감도**: `config.yaml`의 `dedupe_threshold` / `dedupe_overlap_threshold` / `dedupe_distinctive_idf`·`dedupe_distinctive_max_df`(0 = 드문 단어 신호 끔 — 큰 배치에서 오병합이 많아 꺼 둠)
 - **후보 규모(비용)**: `candidate_limits`(합계 약 695). 줄이면 비용이 줄고 수작업본 재현율도 떨어집니다(PRD §3.3 실측)
+- **발송본 분량(기사 엄선)**: 이 저장소의 매일 발송은 `config.operating.yaml`의 `curation`으로 분량을 조절합니다(2026-12-25). `total_limit`(현재 60)이 뉴스 섹션 총 기사 수 상한이고, `enabled: false`로 하면 이전처럼 기준을 통과한 기사를 모두 싣습니다. 상한 때문에 빠진 기사는 실행 로그의 `총량 상한 제외 […]` 줄과 `out/trace.json`에서 확인할 수 있습니다. 주제 누락 점검이 보태는 기사 수는 같은 파일의 `coverage_audit.max_additions`(현재 5)입니다 — 이 키를 고칠 때는 `enabled`·`max_pool`도 함께 적어야 합니다(최상위 키는 통째로 덮어쓰입니다). 불러 쓰는 저장소는 자기 `config.yaml`에 `curation`을 적어 켭니다
 
 ## 7. 로컬 테스트
 

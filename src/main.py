@@ -29,6 +29,7 @@ from pathlib import Path
 
 from .classify import classify, missing_classify_key
 from .coverage import audit_pool, fill_from_fallback_media, find_uncovered
+from .curation import curation_options, trim_to_total
 from .collect import collect_all, filter_previously_sent, filter_resolved_freshness, resolve_links
 from .dedupe import dedupe, final_duplicate_check, gemini_content_dedupe
 from .dynamic import expand as expand_dynamic
@@ -161,6 +162,7 @@ def generate(force: bool = False) -> bool:
             f"{missing}가 없습니다 — 수집을 시작하지 않고 중단합니다. 저장소 Settings → Secrets and variables → "
             "Actions에 이 이름으로 등록했는지, 불러 쓰는 경우 실행 파일의 secrets:에서 넘겼는지 확인하세요"
         )
+    curation = curation_options(config)  # 기사 엄선 설정 — 값이 잘못됐으면 여기서(수집 전에) 설정 오류로 끝난다
 
     articles = collect_all(config)
     if not articles:
@@ -239,6 +241,7 @@ def generate(force: bool = False) -> bool:
         arts = filter_previously_sent(arts, ARCHIVE_DIR, archive.name, int(config.get("history_dedupe_days", 7)))
         return filter_resolved_freshness(arts, lookback_hours, drop_unverified=drop_unverified, now=now)
 
+    audit_added: set[int] = set()  # 이 단계가 보탠 기사 — 총량 상한에서 빼지 않는다
     try:
         placed = {id(a) for arts in sections.values() for a in arts}
         unselected = [a for a in candidates if id(a) not in placed and not a.get("marker")]
@@ -249,6 +252,7 @@ def generate(force: bool = False) -> bool:
         for key, a in found:
             if id(a) in ok:
                 sections[key].append(a)
+                audit_added.add(id(a))
     except Exception as e:  # 보강 단계 — 실패해도 기존 선정본으로 발송
         log.warning("국방·특검 주제 누락 점검 실패(건너뜀): %s", e)
 
@@ -261,7 +265,23 @@ def generate(force: bool = False) -> bool:
         fill_from_fallback_media(sections, fallback_articles, config, verify)
     except Exception as e:
         log.warning("보충 매체 추가 실패(건너뜀): %s", e)
-    sections["defense_intl_law"] = [*sections["defense_intl_law"], *one_per_feed(chosen_posts, expert_posts)]
+    posts = one_per_feed(chosen_posts, expert_posts)
+    # 기사 엄선의 총량 상한(config curation.total_limit) — 분류 모델이 스스로 맞추게 했지만 수를 정확히 못 맞추거나
+    # 뒤 단계가 기사를 보탰을 수 있어 여기서 보장한다. 전문 블로그 글은 총량에 넣되 빼지 않는다.
+    total_limit = curation["total_limit"]
+    if total_limit:
+        stages.append(("총량 상한 제외", [a for arts in sections.values() for a in arts]))
+        before = sum(len(arts) for arts in sections.values()) + len(posts)
+        removed = trim_to_total(sections, max(total_limit - len(posts), 0), protected=audit_added)
+        after = before - len(removed)
+        if removed:
+            log.info("총량 상한 %d건 초과 — %d건 제외 (%d -> %d)", total_limit, len(removed), before, after)
+            for key, a in removed:
+                log.info("총량 상한 제외 [%s] %s (%s)", key, a["title"][:50], a["source"])
+        if after > total_limit:
+            log.warning("총량 상한 %d건을 맞추지 못함 — %d건 수록(주제 누락 점검이 보탠 기사·전문 블로그 글·섹션당 1건은 "
+                        "빼지 않는다)", total_limit, after)
+    sections["defense_intl_law"] = [*sections["defense_intl_law"], *posts]
     stages.append(("수록", [a for arts in sections.values() for a in arts]))
     _write_trace(stages)
 

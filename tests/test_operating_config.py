@@ -65,3 +65,20 @@ def test_default_config_stays_on_gemini_without_fallback():
 def test_selftest_runs_when_the_operating_setup_changes():
     paths = _workflow("selftest.yml")[True]["pull_request"]["paths"]  # YAML이 'on'을 True로 읽는다
     assert FILE in paths and ".github/workflows/newsletter.yml" in paths
+
+
+def _default() -> dict:
+    return yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+
+
+def test_operating_curation_values():
+    """기사 엄선(2026-12-25 사용자 결정): 총량 60건, 주제 누락 점검은 5건까지. coverage_audit은 최상위 키가 통째로
+    덮어쓰이므로 나머지 값(enabled·max_pool)이 기본 설정과 같아야 한다 — 빠지면 점검이 조용히 꺼진다."""
+    op = _operating()
+    assert op["curation"] == {"enabled": True, "total_limit": 60}
+    assert op["coverage_audit"] == {**_default()["coverage_audit"], "max_additions": 5}
+
+
+def test_default_config_leaves_curation_off():
+    assert _default()["curation"] == {"enabled": False, "total_limit": 60}
+    assert _default()["coverage_audit"]["max_additions"] == 20 and _default()["section_limits"] == {}
