@@ -27,7 +27,7 @@
    | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | 선택 | 발송을 건너뜁니다(발송본은 `newsletters/`에 쌓임) |
    | `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET` | 선택 | 네이버 검색을 건너뜁니다 |
 
-   분류를 Claude로 돌리려면(`classify_provider: anthropic`) `ANTHROPIC_API_KEY`를 등록하고, 실행 파일의 `secrets:`에 `ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}` 한 줄을 더합니다.
+   분류를 Claude로 돌리려면(`classify_provider: anthropic`) `ANTHROPIC_API_KEY`를 등록하고, 실행 파일의 `secrets:`에 `ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}` 한 줄을 더합니다. `classify_fallback: true`도 함께 적으면 Claude가 실패했을 때 Gemini 분류(`gemini_classify_*`)로 대체해 발송이 막히지 않습니다(대체되면 실행 페이지에 `분류 모델 대체` 경고가 뜹니다).
 3. **수동 실행으로 확인** — Actions 탭 → `daily-newsletter` → **Run workflow**. 로그에 `데이터 폴더: …` 줄과 `분류 완료 (Gemini …)`가 보이고, 저장소에 `newsletters/YYYY-MM-DD.md` 커밋이 생기면 정상입니다. 텔레그램을 등록했다면 수신도 확인합니다. 이후 매일 06:20 KST에 자동으로 돕니다(수동 실행은 당일분이 있어도 다시 생성합니다).
 
 **설정 바꾸기**: 저장소 최상위에 `config.yaml`을 만들고 바꿀 **최상위 키만** 적습니다. 적지 않은 키는 [기본 설정](config.yaml)을 따릅니다. 최상위 키 단위로 통째로 바뀌므로 `keywords`·`media_rank`처럼 안에 항목이 여럿인 키는 쓰려는 내용 전체를 적어야 합니다. 키 이름을 잘못 적으면 실행 로그에 `프로그램이 모르는 설정 키` 경고가 남습니다. 각 키의 뜻은 §6과 [README 설정표](README.md#설정-변경)에 있습니다.
@@ -65,9 +65,12 @@
 
 ## 1. Gemini API 키 (필수)
 
-2단계 콘텐츠 필터(`gemini-4-hydrogen`)와 3단계 분류(`gemini-4-neon`)가 모두 이 키를 씁니다. 미설정이면 수집을 시작하기 전에 `GEMINI_API_KEY가 없습니다`로 멈춰 **워크플로가 실패로 끝나고 발송되지 않습니다**(Claude 대체 경로 없음, `classify_fallback: false`).
+2단계 콘텐츠 필터(`gemini-4-hydrogen`)와 보조 단계(2차 동적 검색어·주제 누락 점검·최종 중복 점검), 그리고 **기본 설정의 3단계 분류**(`gemini-4-neon`)가 이 키를 씁니다.
 
-> 유료 결제(자동 충전)를 켜 두세요. 실행당 비용은 [README 비용 절](README.md#비용)을 보세요(2026-12-12 실측 약 $0.50, 이후 후보 확대로 가장 최근 추정은 약 $1.3 안팎). 크레딧이 떨어지면 HTTP 402로 실패합니다.
+- 기본 설정(불러 쓰는 실행): 미설정이면 수집을 시작하기 전에 `GEMINI_API_KEY가 없습니다`로 멈춰 **워크플로가 실패로 끝나고 발송되지 않습니다**(Claude 대체 경로 없음, `classify_fallback: false`).
+- 이 저장소 운영(3단계가 Claude Opus 5.6, §3): 미설정이어도 멈추지는 않지만 2단계 필터와 보조 단계가 모두 빠지고, Claude가 실패했을 때 대체할 Neon도 쓸 수 없습니다. 반드시 등록하세요.
+
+> 유료 결제(자동 충전)를 켜 두세요. 실행당 비용은 [README 비용 절](README.md#비용)을 보세요. 크레딧이 떨어지면 HTTP 402로 실패합니다.
 
 1. https://aistudio.google.com/apikey 접속 → Google 계정으로 로그인
 2. **"Create API key"** → **"Create API key in new project"** 선택(기존 프로젝트를 선택하면 무료 할당량이 `0`으로 나올 수 있습니다)
@@ -96,13 +99,19 @@
 
 ---
 
-## 3. Anthropic API 키 (선택)
+## 3. Anthropic API 키 (이 저장소 운영: 필요 · 불러 쓰기: 선택)
 
-운영 발송에는 쓰지 않습니다. 모델 비교 측정(`model-eval` 워크플로)과 `classify_provider: anthropic`으로 되돌릴 때만 필요합니다.
+이 저장소의 매일 발송은 3단계 분류를 **Claude Opus 5.6**으로 돌립니다(2026-12-25, [`config.operating.yaml`](config.operating.yaml)). 모델 비교 측정(`model-eval` 워크플로)도 이 키를 씁니다. 불러 쓰는 실행(A)은 기본 설정이 Gemini라 이 키가 없어도 됩니다.
 
 1. https://platform.claude.com → API Keys → 키 생성
 2. 저장소 → Settings → Secrets and variables → Actions → **New repository secret**
    - Name: `ANTHROPIC_API_KEY`, Value: 발급받은 키
+3. **크레딧 확인**: 3단계 분류는 실행당 약 $1.04, 월 약 $31입니다(2026-12-25 실측). Claude Max 요금제의 월 API 크레딧으로 충당하려면, 저장소에 등록한 키가 **그 크레딧이 적용되는 Console 조직의 키**여야 합니다. Console의 결제·사용량 화면에서 크레딧 잔액과 이 키의 사용량이 같은 조직에 잡히는지 확인하세요. 다른 조직의 키면 크레딧이 아니라 그 조직의 잔액에서 나갑니다.
+4. **데이터 보관 설정**: Opus 5.6은 조직의 데이터 보관이 30일 이상이어야 합니다. 데이터 무보관(ZDR) 조직의 키는 요청이 400으로 거절됩니다.
+
+**키가 없거나 호출이 실패하면**: 같은 모델로 한 번 다시 보내고(일시 오류일 때만), 그래도 실패하면 Gemini 4 Neon으로 대체해 발송합니다. 이때 실행 페이지 맨 위에 `분류 모델 대체` 경고가 뜨고 그날은 Gemini 비용이 나갑니다. 경고의 사유에는 API가 돌려준 오류가 그대로 적힙니다 — 잔액·크레딧, 키(401), 권한·모델(403·404), 데이터 보관 설정(400) 순으로 Console에서 확인하세요. 경고는 실행 페이지에만 보이고 메일·텔레그램 알림은 오지 않으므로, 전환 뒤 며칠은 실행 페이지를 직접 확인하는 것이 좋습니다.
+
+**Neon으로 되돌리려면**: `.github/workflows/newsletter.yml`의 `NEWSLETTER_CONFIG_OVERRIDE: config.operating.yaml` 줄을 지웁니다(기본 설정 = Gemini 4 Neon으로 돌아갑니다).
 
 ---
 
@@ -126,7 +135,7 @@
 ## 4. 동작 확인
 
 1. 저장소 → **Actions** 탭 → `daily-newsletter` → **Run workflow** (수동 실행)
-2. 실행 로그에서 수집→분류(`분류 완료 (Gemini gemini-4-neon ...)`)→발송 확인, 텔레그램 수신 확인
+2. 실행 로그에서 수집→분류(`운영 설정 덮어쓰기: config.operating.yaml (…)`, `분류 완료 (Claude claude-opus-5-6, ...)`, `3단계 분류 모델: claude-opus-5-6 (anthropic, 보낸 횟수 1)`)→발송 확인, 텔레그램 수신 확인. Neon으로 대체된 실행은 `분류 완료 (Gemini gemini-4-neon ...)`와 `분류 모델 대체` 경고가 보입니다(§3)
 3. `newsletters/` 폴더에 당일 아카이브가 커밋되었는지 확인
 
 > 수동 실행(`Run workflow`)은 대기 없이 생성 완료 즉시 발송됩니다.
@@ -160,7 +169,7 @@
 - **재수록 금지 기간**: `history_dedupe_days` (기본 7, 0이면 끔)
 - **실행 시각**: `.github/workflows/newsletter.yml`의 cron
 - **당일분 재발송**: 수동 `Run workflow`에서 `force=false`, `resend=true`로 실행하면 기존 당일 아카이브를 텔레그램으로 다시 보냄
-- **모델**: 3단계 분류는 `config.yaml`의 `classify_provider`(`gemini`)·`gemini_classify_model`(`gemini-4-neon`)·`gemini_classify_thinking_level`(`MEDIUM`), 2단계는 `gemini_model`. Claude로 되돌리려면 `classify_provider: anthropic`(이때 `model`과 `ANTHROPIC_API_KEY` 사용)
+- **모델**: 이 저장소 매일 발송의 3단계 분류는 `config.operating.yaml`의 `classify_provider`(`anthropic`)·`model`(`claude-opus-5-6`)·`classify_thinking`·`classify_effort`·`classify_max_tokens`로 정합니다(실측한 조건과 같아야 하며 시험이 확인합니다 — 값을 바꾸면 `tests/test_operating_config.py`가 실패합니다). 기본값(불러 쓰는 실행·Claude 실패 시 대체 경로)은 `config.yaml`의 `classify_provider`(`gemini`)·`gemini_classify_model`(`gemini-4-neon`)·`gemini_classify_thinking_level`(`MEDIUM`), 2단계는 `gemini_model`. Neon으로 되돌리는 방법은 §3
 - **중복 판단 민감도**: `config.yaml`의 `dedupe_threshold` / `dedupe_overlap_threshold` / `dedupe_distinctive_idf`·`dedupe_distinctive_max_df`(0 = 드문 단어 신호 끔 — 큰 배치에서 오병합이 많아 꺼 둠)
 - **후보 규모(비용)**: `candidate_limits`(합계 약 695). 줄이면 비용이 줄고 수작업본 재현율도 떨어집니다(PRD §3.3 실측)
 
@@ -168,11 +177,12 @@
 
 ```bash
 pip install -r requirements.txt
-export GEMINI_API_KEY=...                                 # 필수 (2단계 필터 + 3단계 분류)
+export GEMINI_API_KEY=...                                 # 필수 (2단계 필터 + 기본 설정의 3단계 분류)
 export TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=...        # 선택 (없으면 발송 건너뜀)
 export NAVER_CLIENT_ID=... NAVER_CLIENT_SECRET=...         # 선택 (없으면 네이버 검색 건너뜀)
 python -m src.main run
 ```
 
+- 로컬 실행은 기본 설정(3단계 Gemini 4 Neon)으로 돕니다. 운영과 같은 설정(Claude Opus 5.6)으로 돌리려면 `export ANTHROPIC_API_KEY=... NEWSLETTER_CONFIG_OVERRIDE=config.operating.yaml`을 더합니다.
 - 발송본·산출물을 다른 폴더에 두려면 `export NEWSLETTER_DATA_DIR=/경로/내-데이터`를 더합니다(폴더는 미리 만들어야 함). 그 폴더의 `config.yaml`에 적은 최상위 키만 기본 설정 위에 덮어씁니다. `python -m src.main paths`로 지금 쓰는 위치와 덮어쓴 키를 확인할 수 있습니다(파일 생성·발송 없음).
 - 시험: `pip install "pytest>=8,<10"` 뒤 `python -m pytest tests`. 코드·시험·워크플로를 바꾼 PR에서는 같은 시험과 배치 점검이 `selftest` 워크플로로 자동 실행됩니다(키를 쓰지 않음, 문서만 바꾼 PR에서는 돌지 않음).

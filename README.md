@@ -37,8 +37,8 @@
 - **3단계 중복·과거 기사 필터링**:
   1. 로컬 유사도 클러스터링(무료) — 제목 편집거리·핵심어 겹침으로 판단, 진행 단계(청문보고서 채택→임명 재가 등)가 다르면 묶지 않음. 보도 매체 수·단독·제목의 분야 어휘를 합친 점수 순으로 후보 선정
   2. Gemini(선택) — 원문 본문 전체를 분석해 제목이 크게 달라도 같은 사건인 기사를 묶고, 새 진전 없이 재보도된 과거 기사를 걸러냄
-  3. Gemini 4 Neon(사고 수준 MEDIUM) — 섹션 분류·중요도 정렬과 동시에 앞 두 단계를 놓친 경우를 잡는 마지막 안전망
-- **자동 분류·조판**: Gemini 4 Neon이 변호사 수작업본의 편집 기준(단독·'오늘 선고' 예고·분석 기사 선호, 결산·지역 단신 제외, 최근 발송본과 같은 사건은 새 진전이 있을 때만)으로 기사를 섹션(특검 / 국방·군 법무 / 법조·공직·사법·수사기관 / 평석·칼럼 / 판결)에 배치하고 중요도순 정렬, 수작업본과 같은 포맷으로 조판
+  3. 분류 모델 — 섹션 분류·중요도 정렬과 동시에 앞 두 단계를 놓친 경우를 잡는 마지막 안전망. 이 저장소의 매일 발송은 Claude Opus 5.6(실패하면 Gemini 4 Neon으로 대체), 불러 쓰는 기본 설정은 Gemini 4 Neon(사고 수준 MEDIUM)
+- **자동 분류·조판**: 분류 모델이 변호사 수작업본의 편집 기준(단독·'오늘 선고' 예고·분석 기사 선호, 결산·지역 단신 제외, 최근 발송본과 같은 사건은 새 진전이 있을 때만)으로 기사를 섹션(특검 / 국방·군 법무 / 법조·공직·사법·수사기관 / 평석·칼럼 / 판결)에 배치하고 중요도순 정렬, 수작업본과 같은 포맷으로 조판
 - **오늘의 주요 일정**: 뉴시스 법조·사회, 뉴스1 국회·정치·정부, 경향 인사, (월) 법률신문 이번주 법조 일정을 제목 형식으로 직접 찾아 링크(못 찾으면 "확인 못 함")
 - **국방·특검 주제 누락 점검**: 분류 뒤 싣지 않은 국방·특검 기사 제목을 Gemini로 다시 훑어, 한 매체만 보도했더라도 다뤄지지 않은 주제를 1건씩 보탬. 국방일보는 다른 매체의 국방 기사가 3건 미만일 때만 보충
 - **신선도 검증**: 수집 시 Google News 발행 시각으로 1차 필터링 → 원문 페이지의 실제 발행 시각(메타태그·JSON-LD `datePublished`/`uploadDate`·`입력 YYYY.MM.DD HH:MM` 표기, 없으면 네이버 API `pubDate` → URL 날짜 순)으로 분류 전·최종 2회 재검증. 발행일 표기가 아예 없는 매체 기사는 분류 전에 제외(fail-closed). Google이 재크롤링한 과거 기사의 `pubDate`를 최신으로 갱신하는 경우를 막음
@@ -59,7 +59,9 @@
                       └ 해외 국제법 전문 블로그 RSS(expert_feeds) 새 글 추가
                       └ 기발송 URL 제외 + 24시간 초과 기사·발행일 표기 없는 매체 기사 제외(분류 전)
   → 4. gemini dedupe: (선택) 본문 기반 중복 묶기 + 과거 기사 판단
-  → 5. classify     : Gemini 4 Neon 1회 호출 (섹션 분류 + 중복/과거 기사·최근 2일 발송본 재보도 최종 확인 + 중요도 정렬), 일시 오류는 같은 모델로 재시도·대체 없음
+  → 5. classify     : 분류 모델 1회 호출 (섹션 분류 + 중복/과거 기사·최근 2일 발송본 재보도 최종 확인 + 중요도 정렬)
+                      └ 이 저장소 운영: Claude Opus 5.6 → 실패 시 재전송 1회 → Gemini 4 Neon 대체(실행 페이지에 경고)
+                      └ 기본 설정(불러 쓰는 실행): Gemini 4 Neon, 일시 오류는 같은 모델로 재시도·대체 없음
                       └ 최종 선정 기사 미복원 구글 링크 재시도 + 발행 시각 재검증(발행일 확인 불가 기사 제외)
                       └ 국방·특검 주제 누락 점검(coverage_audit): 미선정 제목을 Gemini로 훑어 빠진 주제 보탬(실패해도 계속)
                       └ 최종 중복 점검: 재검증·보충을 통과한 기사만 Gemini로 다시 확인해 섹션을 달리한 같은 사건 기사 제거(키 없으면 건너뜀)
@@ -87,12 +89,13 @@
 
 ```
 newsletter_v2/
-├── config.yaml                    # 키워드·섹션 분량·언론사 순위 등 전체 설정
+├── config.yaml                    # 키워드·섹션 분량·언론사 순위 등 전체 설정 (기본 설정)
+├── config.operating.yaml          # 이 저장소 매일 발송에만 덮어쓰는 운영 설정 (3단계 분류 = Claude Opus 5.6)
 ├── requirements.txt                # Python 의존성
 ├── PRD.md / SETUP.md / CLAUDE.md   # 제품 요구사항 / 최초 설정 가이드 / 작업 규칙
 ├── CHANGELOG.md                    # 버전별 변경 기록 (불러 쓰는 사람 관점)
 ├── src/
-│   ├── settings.py                 # 데이터 폴더(NEWSLETTER_DATA_DIR) 해석, 설정 읽기·덮어쓰기
+│   ├── settings.py                 # 데이터 폴더(NEWSLETTER_DATA_DIR)·운영 설정 파일(NEWSLETTER_CONFIG_OVERRIDE) 해석, 설정 읽기·덮어쓰기
 │   ├── collect.py                  # Google News RSS 수집 (키워드별 병렬, 포화 분할 검색, 24시간 필터, 주요 매체 필터), 원문 링크·본문·발행시각·잘린 제목 복원
 │   ├── dynamic.py                  # 2차 동적 검색 (많이 보도된 사건 핵심어 생성·재검색)
 │   ├── coverage.py                 # 국방·특검 주제 누락 점검, 보충 매체(국방일보) 처리
@@ -100,7 +103,7 @@ newsletter_v2/
 │   ├── naver.py                    # 네이버 뉴스 검색 API 수집 (선택 — 키 없으면 건너뜀)
 │   ├── schedules.py                # 오늘의 주요 일정 정형 기사 검색
 │   ├── dedupe.py                   # 1차 로컬 중복 제거 + 2차 Gemini 본문 기반 중복·과거 기사 필터 + 최종 중복 점검
-│   ├── classify.py                 # 3단계 분류 (기본 Gemini 4 Neon, Claude 경로 선택 가능)
+│   ├── classify.py                 # 3단계 분류 (Claude 경로·Gemini 경로, 재전송·공급자 대체)
 │   ├── frontpage.py                # 조간 1면 톱 수집 (네이버 신문보기 A1면 첫 기사)
 │   ├── format_newsletter.py        # 뉴스레터 조판 (고정 링크 포함, 플레인 텍스트)
 │   ├── deliver.py                  # 텔레그램 발송 (분할·HTML 진하게 표시·재시도)
@@ -116,7 +119,11 @@ newsletter_v2/
 │   ├── test_main_paths.py          # paths·send 명령의 위치
 │   ├── test_required_keys.py       # 필수 키 조기 확인
 │   ├── test_release_info.py        # 릴리스 버전·CHANGELOG
-│   ├── test_classify_claude.py     # Claude 분류 경로의 완결되지 않은 응답 처리
+│   ├── test_classify_claude.py     # Claude 분류 경로의 완결되지 않은 응답 처리·재전송
+│   ├── test_classify_fallback.py   # 분류 공급자 대체(classify_fallback)
+│   ├── test_classify_notice.py     # 분류 모델 대체 경고
+│   ├── test_classify_output.py     # 분류 응답 형식(섹션별 기사 id만)
+│   ├── test_operating_config.py    # 운영 설정이 실측 조건과 같은지, 불러 쓰는 실행이 타지 않는지
 │   ├── test_eval_models.py         # 모델 비교 실측 스크립트 (API 호출 없이)
 │   └── test_contract.py            # run.yml의 secrets·inputs 이름 (v1 약속 범위)
 ├── newsletters/                    # 발송된 뉴스레터 아카이브 (자동 커밋됨)
@@ -183,7 +190,7 @@ jobs:
   ```
 
 - **버전 고정**: `@v1`은 최신 v1.x를 따라갑니다. 바뀌지 않게 하려면 `@v1.0.0`처럼 정확한 버전이나 커밋 SHA를 적습니다. 고정되는 것은 이 저장소의 코드입니다. 파이썬 의존성(`requirements.txt`의 버전 범위 안에서 실행할 때마다 새로 설치)과 GitHub 공식 액션(`actions/checkout` 등)은 실행 시점의 버전을 받으므로 고정 대상이 아닙니다.
-- **비용은 각자 부담**: GitHub Actions는 공개 저장소면 무료이고, 비공개 저장소는 무료 분량(월 2,000분) 한도가 있습니다. Gemini API 비용은 아래 [비용](#비용) 절을 보세요 — 가장 최근 추정은 실행당 약 $1.3 안팎이고, 이후 후보 확대로 더 늘 수 있습니다.
+- **비용은 각자 부담**: GitHub Actions는 공개 저장소면 무료이고, 비공개 저장소는 무료 분량(월 2,000분) 한도가 있습니다. Gemini API 비용은 아래 [비용](#비용) 절을 보세요 — 기본 설정(3단계 Gemini 4 Neon) 기준 가장 최근 기록은 실행당 약 $1.8이고 후보 기사 수에 따라 달라집니다.
 - **키가 전달되는 곳**: 등록한 키는 매 실행마다 이 저장소에서 내려받은 프로그램에 전달됩니다. 이 저장소의 운영자를 신뢰하는 구조입니다. 정확한 버전이나 커밋 SHA로 고정하면 이 저장소의 코드가 바뀌어도 따라가지 않지만, 키는 그때 설치되는 파이썬 의존성도 볼 수 있다는 점은 그대로입니다.
 - 편집 기준(키워드·매체 목록·분류 기준·AI 모델)은 v1 안에서도 계속 바뀝니다. 덮어쓰지 않은 항목은 이 저장소의 기준을 따라옵니다. 보증 없이 제공됩니다([라이선스](#라이선스)).
 
@@ -195,29 +202,32 @@ cd newsletter_v2
 pip install -r requirements.txt
 ```
 
-자동 발송을 위해서는 GitHub Secrets 등록 등 최초 설정이 필요합니다 — **[SETUP.md](SETUP.md)** 를 순서대로 따라 하시면 됩니다 (Gemini API 키 → 텔레그램 봇 생성 → Anthropic API 키(측정 스크립트·Claude 경로용) → (선택) 네이버 검색 API 키 — NAVER API HUB).
+자동 발송을 위해서는 GitHub Secrets 등록 등 최초 설정이 필요합니다 — **[SETUP.md](SETUP.md)** 를 순서대로 따라 하시면 됩니다 (Gemini API 키 → 텔레그램 봇 생성 → Anthropic API 키(이 저장소 운영의 3단계 분류·측정 스크립트용) → (선택) 네이버 검색 API 키 — NAVER API HUB).
 
 로컬에서 1회 실행해 결과를 확인하려면:
 
 ```bash
-export GEMINI_API_KEY=...                            # 필수 (2단계 필터 + 3단계 Neon 분류)
+export GEMINI_API_KEY=...                            # 필수 (2단계 필터 + 기본 설정의 3단계 Neon 분류)
 export TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=...   # 선택 (없으면 발송 건너뜀)
 python -m src.main run
 ```
 
+- 로컬 실행은 기본 설정(3단계 Gemini 4 Neon)으로 돕니다. 운영과 같은 설정(Claude Opus 5.6)으로 돌리려면 `ANTHROPIC_API_KEY`와 `NEWSLETTER_CONFIG_OVERRIDE=config.operating.yaml`을 함께 지정합니다.
 - 환경변수 `NEWSLETTER_DATA_DIR`에 폴더를 지정하면 발송본(`newsletters/`)과 산출물(`out/`)을 그 폴더에 두고, 그 폴더의 `config.yaml`(선택)에 적은 최상위 키만 기본 설정 위에 덮어씁니다. 지정하지 않으면 이 저장소 폴더를 씁니다. 없는 폴더를 지정하면 만들지 않고 오류로 끝납니다.
+- 환경변수 `NEWSLETTER_CONFIG_OVERRIDE`에 덮어쓰기 파일을 지정하면(상대 경로는 이 저장소 폴더 기준) 그 파일의 최상위 키를 기본 설정 위에 덮어씁니다. 순서는 기본 설정 ← 이 파일 ← 데이터 폴더의 `config.yaml`입니다. 이 저장소의 매일 발송(`newsletter.yml`)만 `config.operating.yaml`을 지정합니다.
 - `python -m src.main paths`는 지금 쓰는 설정·발송본·산출물 위치와 덮어쓴 설정 키를 JSON 한 줄로 보여 줍니다(파일 생성·발송 없음).
 
 ## 설정 변경
 
-모든 설정은 [`config.yaml`](config.yaml)에서 관리합니다. 이 프로그램을 불러 쓰는 저장소는 자기 `config.yaml`에 바꿀 최상위 키만 적습니다([내 저장소에서 돌리기](#내-저장소에서-돌리기-버전-호출)).
+모든 설정의 기본값은 [`config.yaml`](config.yaml)에 있습니다. 이 프로그램을 불러 쓰는 저장소는 자기 `config.yaml`에 바꿀 최상위 키만 적습니다([내 저장소에서 돌리기](#내-저장소에서-돌리기-버전-호출)). 이 저장소의 매일 발송은 [`config.operating.yaml`](config.operating.yaml)에 적은 키(3단계 분류 모델)만 기본값 위에 덮어씁니다.
 
 | 항목 | 설명 |
 |---|---|
-| `model` | `classify_provider: anthropic`일 때 분류에 쓰는 Claude 모델 (`claude-sonnet-5-5`, 사고 끔) |
-| `classify_thinking` / `classify_effort` / `classify_max_tokens` | (선택) 분류 사고 설정. 미지정 시 사고 끔·모델 기본 effort·출력 한도 8000(현행). `adaptive`로 켜면 사고 토큰도 출력 한도에 포함되므로 한도를 함께 올릴 것 |
-| `classify_provider` / `gemini_classify_model` / `gemini_classify_thinking_level` | 3단계 분류 공급자. 현재 `gemini` + `gemini-4-neon` + `MEDIUM`(2026-12-12 실측 후 전환). `anthropic`이면 `model`(Claude) 사용 |
-| `classify_fallback` / `gemini_classify_attempts` | 현재 `false` / `3` — Neon이 429·5xx·응답 이상이면 같은 모델로 최대 3회(15초·30초 간격) 시도하고, 그래도 실패하면 Claude로 대체하지 않고 워크플로를 실패시켜 GitHub 알림으로 드러냄. `true`면 실패 시 `model`(Claude)로 대체 |
+| `model` | `classify_provider: anthropic`일 때 분류에 쓰는 Claude 모델 (기본 `claude-sonnet-5-5`·사고 끔, 이 저장소 운영 `claude-opus-5-6`) |
+| `classify_thinking` / `classify_effort` / `classify_max_tokens` | (선택) Claude 분류 사고 설정. 미지정 시 사고 끔·모델 기본 effort·출력 한도 8000. `adaptive`로 켜면 사고 토큰도 출력 한도에 포함되므로 한도를 함께 올릴 것. 이 저장소 운영은 `adaptive` / `high` / `64000` |
+| `classify_provider` / `gemini_classify_model` / `gemini_classify_thinking_level` | 3단계 분류 공급자. 기본 `gemini` + `gemini-4-neon` + `MEDIUM`(2026-12-12 실측 후 전환). `anthropic`이면 `model`(Claude) 사용 — 이 저장소 운영은 `anthropic`(2026-12-25 실측 후 사용자 결정) |
+| `classify_fallback` / `gemini_classify_attempts` | 기본 `false` / `3` — Neon이 429·5xx·응답 이상이면 같은 모델로 최대 3회(15초·30초 간격) 시도하고, 그래도 실패하면 다른 공급자로 대체하지 않고 워크플로를 실패시켜 GitHub 알림으로 드러냄. `true`면 주 공급자가 실패할 때 다른 공급자로 대체(`gemini` → Claude `model`, `anthropic` → Gemini `gemini_classify_*`). 이 저장소 운영은 `true`(Claude 실패 시 Neon) |
+| `claude_classify_attempts` / `claude_classify_retry_delay` | (선택) Claude 분류가 끊긴 응답·일시 오류로 실패했을 때 같은 모델로 보내는 총 횟수와 첫 대기(초, 이후 2배). 기본 `1`(다시 보내지 않음) / `15`. 이 저장소 운영은 `2` |
 | `gemini_content_filter` | (선택) `false`이면 2단계 Gemini 콘텐츠 필터를 생략(3단계가 같은 판단 수행). 기본 `true` |
 | `final_duplicate_check` | (선택) 분류 뒤 선정 기사만 Gemini로 다시 확인해 섹션을 달리한 같은 사건 기사를 뺀다(기본 `true`, 키 없으면 건너뜀) |
 | `gemini_model` | 2단계 콘텐츠 필터에 사용할 Gemini 모델 (현재 `gemini-4-hydrogen` — 2026-12-12 flash에서 전환, 최근 기사를 과거로 잘못 빼는 오판 감소. `GEMINI_API_KEY` 미설정 시 건너뜀). 실행 로그에 토큰 사용량(in/out/thinking)을 남김 |
@@ -259,9 +269,10 @@ python -m src.main run
 ## 비용
 
 - **인프라**: GitHub Actions — 공개 저장소는 무료 무제한, 비공개 저장소는 월 2,000분 무료
-- **Gemini API**(필수): 2단계 hydrogen 약 $0.22 + 3단계 Neon 약 $0.29 = 실행당 약 $0.50, 월 약 $15(2026-12-12 실측, 후보 기사 수에 따라 변동). 2026-12-18 후보 상한을 약 200건에서 약 370~420건으로 늘려 입력 토큰이 2배 가까이 늘어나므로 실행당 약 $1 안팎(추정, 다음 실행 로그 토큰으로 확인 필요). 2026-12-19 키워드 171개(당시 166개)·후보 상한 확대·섹션 정원 폐지로 입력이 약 1.3배 더 늘어 실행당 약 $1.3 안팎(추정). 2차 동적 검색어 생성·최종 중복 점검은 입력이 수천 토큰인 소규모 호출 2회라 추가 비용은 작음. 유료 결제(자동 충전)를 전제로 함. 2026-12-22 국방 후보 상한을 175건에서 320건으로 늘려 후보가 최대 약 145건 늘어나고, 주제 누락 점검 호출 1회도 더해진다(비용은 다음 실행 로그 토큰으로 확인 필요).
+- **Claude API**(이 저장소 운영의 3단계 분류, Opus 5.6): 실행당 약 $1.04, 월 약 $31 — 2026-12-25 실측(run 51778801089) 3회 평균, 후보 375건 기준. 일시 오류로 다시 보낸 날은 최대 2배. 운영자의 Claude Max 요금제 월 API 크레딧으로 충당하는 것을 전제로 합니다([SETUP.md](SETUP.md) 참고). 불러 쓰는 실행은 기본 설정이 Gemini라 Claude 비용이 없습니다
+- **Gemini API**(필수): 보조 단계(2단계 hydrogen 약 $0.72 + 주제 누락 점검 약 $0.22) 실행당 약 $0.93, 월 약 $28 — 운영 실행 51670376175(2026-12-24) 로그의 토큰 수 기준이며, 2차 동적 검색어·최종 중복 점검은 토큰이 로그에 남지 않아 빠져 있습니다. **기본 설정(3단계도 Gemini 4 Neon)으로 돌리면** 같은 실행 기준 Neon 약 $0.89가 더해져 실행당 약 $1.8, 월 약 $55입니다. 후보 기사 수에 따라 달라지고, 유료 결제(자동 충전)를 전제로 합니다. 이전 문서의 '실행당 약 $0.50'(2026-12-12 실측)은 후보가 137건이던 때의 값입니다
 - **네이버 뉴스 검색 API**(선택, NAVER API HUB): 현재 무료(하루 25,000회 한도, 실행당 약 180~880회 — 키워드 171개·동적 검색어 최대 10개 × 최대 5쪽 + 일정 검색). 사용량이 일정량을 넘으면 과금될 수 있어 콘솔에서 일별 한도 설정 권장
-- **Claude API**: 운영 발송에는 쓰지 않음. 모델 비교 측정(`model-eval`)과 `classify_provider: anthropic` 경로에서만 사용
+- **모델 비교 측정**(`model-eval`, 수동 실행): 2026-12-25 실측 1회에 Claude 약 $12 + Gemini 약 $3
 
 ## 문서
 

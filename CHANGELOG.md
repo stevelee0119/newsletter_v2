@@ -20,6 +20,10 @@
 
 - 분류를 Claude로 돌릴 때(`classify_provider: anthropic`), 응답이 형식에 맞지 않거나 출력 한도에서 끊기면 그 결과를 쓰지 않고 오류로 끝냅니다. 이전에는 그런 응답이 그대로 쓰일 수 있었습니다. 기본 설정(Gemini 분류)에는 영향이 없습니다.
 - 분류 단계가 발송본에 실리지 않던 한 줄 요약을 더는 만들지 않습니다. 발송본과 설정은 그대로이고, 분류 호출의 출력이 조금 줄어듭니다.
+- `classify_fallback: true`가 `classify_provider: anthropic`에서도 동작합니다. Claude 분류가 실패하면 Gemini 분류(`gemini_classify_model` 등)로 대체해 발송이 막히지 않습니다. `classify_fallback`을 적지 않았거나 `false`면 이전과 같습니다(대체 없이 실패). 이미 `classify_provider: anthropic`과 `classify_fallback: true`를 함께 적어 둔 경우에만 동작이 달라집니다 — 이전에는 이 조합에서 값이 무시됐습니다.
+- 새 선택 설정 `claude_classify_attempts`(기본 1)·`claude_classify_retry_delay`(기본 15초): Claude 분류 응답이 끊기거나 일시 오류가 났을 때 같은 모델로 다시 보냅니다. 적지 않으면 이전과 같이 한 번만 보냅니다.
+- 분류가 다른 모델로 대체되면 실행 페이지에 `분류 모델 대체` 경고가 뜨고, 실제로 쓴 모델이 로그(`3단계 분류 모델: …`)에 남습니다.
+- 기본 설정은 그대로입니다(3단계 분류 = Gemini 4 Neon). 이 저장소 자체의 매일 발송만 별도 운영 설정으로 Claude Opus 5.6을 씁니다 — 불러 쓰는 실행에는 적용되지 않습니다.
 
 ## v1.0.0
 

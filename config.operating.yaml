@@ -1,0 +1,22 @@
+# 이 저장소의 매일 발송(.github/workflows/newsletter.yml)에만 적용하는 운영 설정.
+#
+# newsletter.yml이 환경변수 NEWSLETTER_CONFIG_OVERRIDE로 이 파일을 가리킨다. 여기 적은 최상위 키만
+# 기본 설정(config.yaml) 위에 통째로 덮어쓴다(src/settings.py). 불러 쓰는 실행(run.yml)·측정(model-eval.yml)·
+# 로컬 실행·시험은 이 파일을 쓰지 않으므로 기본 설정(Gemini 4 Neon) 그대로다.
+#
+# 3단계 분류를 Claude Opus 5.6으로 (2026-12-25 사용자 결정).
+# 근거: 3차 실측(run 51778801089, PRD "모델 비교 실측")에서 Opus 5.6(effort high)이 현행 Neon보다 판정 오류가 적었다.
+# 아래 다섯 값은 그 측정 조건(scripts/eval_models.py의 O56-high)과 같아야 한다 — tests/test_operating_config.py가 묶는다.
+classify_provider: "anthropic"
+model: "claude-opus-5-6"
+classify_thinking: "adaptive"
+classify_effort: "high"
+classify_max_tokens: 64000
+
+# Claude가 실패하면 같은 모델로 한 번 더 보내고(일시 오류일 때만), 그래도 실패하면 기본 설정의
+# Gemini 4 Neon(gemini_classify_*)으로 대체해 발송이 막히지 않게 한다. 대체되면 실행 페이지에
+# "분류 모델 대체" 경고가 뜬다 — 그날은 Gemini 비용이 나간다.
+classify_fallback: true
+claude_classify_attempts: 2
+
+# Neon으로 되돌리려면 newsletter.yml의 NEWSLETTER_CONFIG_OVERRIDE 줄을 지우면 된다(이 파일을 지울 때도 그 줄을 함께 지운다).

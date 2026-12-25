@@ -17,13 +17,13 @@
 
 - 매일 **06:20 KST에 실행을 시작**해 생성 완료 즉시 텔레그램으로 뉴스레터 전문 발송(대기 로직 없음), 저장소 `newsletters/`에 아카이브 커밋. 2026-12-21 기준 06:20 KST 단일 트리거 + 즉시 발송 구조
 - 로컬 PC 전원 여부와 무관하게 동작 (**GitHub Actions** 클라우드 스케줄러 사용, 비용 0원)
-- 지정 키워드 171개를 구글 뉴스(선택: 네이버 검색 API)에서 검색 → **발송 시점 기준 24시간 이내 작성 기사만** 주요 매체(48개) 한정 수집 → **3단계 중복·과거 기사 필터링**(로컬 → Gemini 4 Hydrogen → Gemini 4 Neon) → 변호사 수작업본 기준 섹션으로 분류 → 정형 일정 기사·조간 1면 톱을 더해 수작업본과 같은 포맷으로 조판 → 발송
+- 지정 키워드 171개를 구글 뉴스(선택: 네이버 검색 API)에서 검색 → **발송 시점 기준 24시간 이내 작성 기사만** 주요 매체(48개) 한정 수집 → **3단계 중복·과거 기사 필터링**(로컬 → Gemini 4 Hydrogen → 분류 모델: 이 저장소 운영은 Claude Opus 5.6, 기본 설정은 Gemini 4 Neon) → 변호사 수작업본 기준 섹션으로 분류 → 정형 일정 기사·조간 1면 톱을 더해 수작업본과 같은 포맷으로 조판 → 발송
 
 ### 성공 기준
 1. 평일/주말 매일 06:20 KST 트리거 → 생성 완료 즉시 발송 (GitHub Actions `schedule` 이벤트 자체가 지연되면 수신도 그만큼 늦어짐 — §3.8 참조)
 2. 동일 사건 중복 기사 ≤ 5%, 24시간 초과 과거 기사 ≤ 5%
-3. 1회 실행 비용: Gemini API 약 $0.50(2단계 hydrogen ~$0.22 + 3단계 Neon ~$0.29, 2026-12-12 실측), 인프라 비용 0원
-4. 1회 실행 시간(수집~발송): 수 분 — 원문 본문 수집과 Neon 분류(약 80초)가 대부분
+3. 1회 실행 비용(2026-12-25 기준, §5 비용): Claude 약 $1.04(3단계 Opus 5.6, 3차 실측) + Gemini 약 $0.93(2단계·주제 누락 점검의 기록분), 인프라 비용 0원
+4. 1회 실행 시간(수집~발송): 수 분 — 원문 본문 수집과 2단계 필터·3단계 분류(Opus 5.6 약 54초, Neon으로 대체된 날은 약 140초 — 3차 실측)가 대부분
 
 ---
 
@@ -33,7 +33,7 @@
 |---|---|
 | 실행 환경 | GitHub Actions (무료, 전원 불필요) |
 | 발송 채널 | 텔레그램 봇 (유일 채널, 2026-12-12 단일화) |
-| 분류·최종 중복판단 | Gemini API `gemini-4-neon`, 사고 수준 `MEDIUM`(2026-12-12 실측 후 Claude Sonnet에서 전환). 실패 시 같은 모델로 재시도만 하고 다른 모델로 대체하지 않음 |
+| 분류·최종 중복판단 | **이 저장소 매일 발송**: Claude API `claude-opus-5-6`(적응형 사고, effort `high` — 2026-12-25 3차 실측 뒤 사용자 결정, `config.operating.yaml`). 실패 시 같은 모델로 한 번 다시 보내고 그래도 실패하면 Gemini 4 Neon으로 대체. **기본 설정(불러 쓰는 실행)**: Gemini API `gemini-4-neon`, 사고 수준 `MEDIUM`(2026-12-12 실측 후 Claude Sonnet에서 전환) — 같은 모델 재시도만 하고 대체하지 않음 |
 | 콘텐츠 기반 중복·과거 기사 판단 | Gemini API (`gemini-4-hydrogen`, 2026-12-12 flash에서 전환. `GEMINI_API_KEY` 미설정 시 이 단계만 건너뜀 — 다만 기본 설정에서는 분류도 같은 키가 필요해 수집 전에 중단된다, §4 "필수 키 조기 확인") |
 | 뉴스 소스 | 구글 뉴스 RSS (한국판, API 키 불필요) |
 | 기사 시효 | 발송 시각 기준 **24시간 이내 작성** 기사만 포함, 원문 페이지 실제 발행 시각으로 재검증(분류 전·최종 2회), 최종 단계에서 발행일 확인 불가 기사는 제외(fail-closed), 최근 7일 발송본에 실린 URL은 재수록 금지 |
@@ -76,7 +76,7 @@
 - **잘린 제목 복원**(2026-12-24 사용자 지시 "헤드라인이 길면 일부가 잘리는데 제목 전체가 보이도록"): 네이버 검색 API는 긴 제목을 `...`로 잘라 준다. `resolve_links`가 원문 페이지를 읽을 때(`restore_full_title`) 제목이 말줄임으로 끝나면 페이지의 `og:title`/`<title>`이 잘린 앞부분(따옴표·공백 차이 무시)으로 시작할 때만 그 제목으로 바꾸고 `- 매체명` 꼬리표는 뗀다. 언론사 원문에서 못 얻으면(예: KBS는 서버 요청이 막힘) 네이버 기사 페이지를 추가로 읽는다. 복원 못 하면 기존 제목 유지.
 
 ### 3.3 중복·과거 기사 필터링 — 3단계 설계
-토큰·시간 낭비를 막기 위해 **저비용 1차(로컬) → 중간 비용 2차(Gemini 4 Hydrogen) → 최종 안전망 3차(Gemini 4 Neon)** 로 분리:
+토큰·시간 낭비를 막기 위해 **저비용 1차(로컬) → 중간 비용 2차(Gemini 4 Hydrogen) → 최종 안전망 3차(분류 모델 — 운영 Claude Opus 5.6, 기본 설정 Gemini 4 Neon)** 로 분리:
 
 1. **1차 (로컬, `src/dedupe.py::dedupe`, 무료, 제목 기반)**
    - URL 정규화 중복 제거 → 제목 정규화([단독] 등 태그 제거, 기호 제거)
@@ -97,15 +97,18 @@
      b. `stale_ids`: 본문에 명시된 과거 날짜를 근거로, 새 진전 없이 재보도된 과거 기사(단순 배경 설명이나 오늘의 후속 진전 기사는 제외 — 애매하면 탈락시키지 않음)
    - API 실패(429/네트워크 오류 등) 시 경고 로그만 남기고 원본 후보 목록을 그대로 반환(그레이스풀 스킵)
    - 응답의 `usage_metadata`(입력·출력·사고 토큰)를 로그에 남긴다(비용 실측용, 2026-12-12)
-3. **3차 (Gemini 4 Neon, `src/classify.py::classify`, 최종 안전망)** — `classify_provider: anthropic`이면 아래 Claude 경로
+3. **3차 (분류 모델, `src/classify.py::classify`, 최종 안전망)** — `classify_provider`가 `anthropic`이면 Claude 경로(이 저장소 운영: Opus 5.6), `gemini`이면 Gemini 경로(기본 설정: Neon). 두 경로는 같은 지시문·JSON 스키마·입력을 쓴다
    - 1·2차를 통과한 후보에 대해 섹션 분류·중요도 정렬과 **동시에** 같은 중복/과거 기사 판단을 마지막으로 한 번 더 수행(1·2차가 완벽하지 않으므로)
    - 페이로드: id, 제목, 언론사, 검색 키워드, `coverage`(보도 매체 수), 원문 발행 시점, 본문 발췌(2차와 동일한 `_content_excerpt`, 500자). 앞에 오늘 날짜와 `recently_sent`(최근 `history_context_days`(2)일 — 파일 개수가 아니라 달력 날짜 기준이라 생성이 빠진 날이 있어도 더 오래된 호를 끌어오지 않음 — 발송본의 기사 제목. 일정·고정 링크 줄('• 라벨 : 링크'·'확인 못 함')과 1면 톱 줄('• 신문명 | 제목')은 형식으로 가려 빼고, 제목에 ' : '나 '|'가 든 기사는 남긴다)를 붙인다
    - `thinking: {"type": "disabled"}` 명시 — sonnet-5는 thinking이 기본 활성화라 비활성화하지 않으면 `max_tokens`를 소진해 응답이 비는 문제가 있었음(§6 리스크 참조)
-   - (2026-12-12) Gemini 경로(`_classify_gemini`, 현재 운영): Claude 경로와 같은 지시문·JSON 스키마·입력을 `client.models.generate_content`(`system_instruction`, `response_json_schema`, `thinking_config.thinking_level`)로 보낸다. `genai.Client`는 변수로 잡아 둬야 한다(체인 호출 시 Client가 회수되며 HTTP 클라이언트가 닫혀 요청 전에 실패). 429·5xx·네트워크 오류·빈 응답·JSON 이상·필드 누락이면 같은 모델로 `gemini_classify_attempts`(3)회까지 15초·30초 간격 재시도, 그 밖의 오류(인증·요청 형식)는 바로 실패. `classify_fallback: false`라 최종 실패 시 Claude로 대체하지 않고 예외 → 워크플로 실패
+   - (2026-12-12) Gemini 경로(`_classify_gemini`, 기본 설정 — 이 저장소 운영에서는 Claude가 실패했을 때의 대체 경로): Claude 경로와 같은 지시문·JSON 스키마·입력을 `client.models.generate_content`(`system_instruction`, `response_json_schema`, `thinking_config.thinking_level`)로 보낸다. `genai.Client`는 변수로 잡아 둬야 한다(체인 호출 시 Client가 회수되며 HTTP 클라이언트가 닫혀 요청 전에 실패). 429·5xx·네트워크 오류·빈 응답·JSON 이상·필드 누락이면 같은 모델로 `gemini_classify_attempts`(3)회까지 15초·30초 간격 재시도, 그 밖의 오류(인증·요청 형식)는 바로 실패. 기본 설정은 `classify_fallback: false`라 최종 실패 시 Claude로 대체하지 않고 예외 → 워크플로 실패
    - (2026-12-12) Claude 경로 사고 설정을 config로 선택 가능: `classify_thinking`(`off` 기본 = 위 폴백 체인 / `adaptive`), `classify_effort`(`output_config.effort`), `classify_max_tokens`(기본 8000). 호출은 스트리밍(`messages.stream` → `get_final_message`)으로 해 출력 한도를 키워도 요청 시간 제한에 걸리지 않는다
+   - (2026-12-25) Claude 경로 재전송(`_classify_claude`): `claude_classify_attempts`(기본 1 = 다시 보내지 않음, 운영 2)회까지 **같은 모델로만** 다시 보낸다. 대기는 `claude_classify_retry_delay`(기본 15초, 시도마다 2배). 다시 보내는 경우(`_claude_retryable`): 완결되지 않은 응답(`stop_reason`이 `max_tokens`·`schema_enforcement_failed` 등 — Opus 5.6·Sonnet 5.6은 구조화 출력이 스키마에 맞지 않은 채 HTTP 200으로 끝날 수 있다), 텍스트 블록 없음, JSON 오류, 연결·시간 초과, HTTP 408·409·429·5xx, 스트림 도중 온 오류(SDK가 처음 응답의 상태 200을 달아 낸다). 다시 보내지 않는 경우: 거부(`stop_reason: refusal`), 그 밖의 4xx(요청 형식·인증·잔액·권한·모델 없음), 키 없음(SDK가 요청 전에 `TypeError`를 낸다) — 기다려도 결과가 같으므로 바로 대체로 넘긴다
+   - (2026-12-25) 공급자 대체(`classify_fallback`): `classify_provider: anthropic`이고 `classify_fallback: true`일 때만, Claude가 재전송까지 실패하면 Gemini 경로(`gemini_classify_model`·`gemini_classify_thinking_level`·`gemini_classify_attempts`)로 대체한다. 키를 적지 않거나 `false`면 이전처럼 예외를 낸다. `classify_provider: gemini` 쪽(값이 `false`가 아니면 Claude로 대체)은 그대로다. 대체 경로도 실패하면 두 오류를 함께 담은 예외를 내고, 원래 공급자로 돌아가지 않는다. Anthropic의 서버 측 `fallbacks`(거부 시 다른 Claude 모델로 넘김)와 프롬프트 캐시는 쓰지 않는다 — 앞의 것은 이 과제에서 재 본 적 없는 모델로 조용히 바뀌고, 뒤의 것은 하루 한 번 호출이라 쓰기 할증만 낸다
+   - (2026-12-25) 대체를 드러낸다(`main._report_classification`·`main.fallback_annotation`): `generate`가 `classify`에 `stats`를 넘겨 실제로 쓴 모델을 `3단계 분류 모델: …`로 로그에 남긴다. 대체됐으면 경고 로그를 남기고 GitHub Actions에서는 `::warning title=분류 모델 대체::<원래 모델> 실패로 <쓴 모델>로 대체 — <사유>` 한 줄을 표준 출력에 내 실행 페이지에 경고로 보이게 한다(사유의 `%`·줄바꿈은 `%25`·`%0D`·`%0A`로 바꿔 한 줄을 유지)
 
 ### 3.4 분류 (Classifier) — `src/classify.py`
-- 분류 모델(현재 Gemini 4 Neon) 1회 호출 (structured output, JSON 스키마 강제)로 섹션 배치 + 중요도 정렬 + 중복/과거 기사 최종 확인 + 무관 기사 탈락을 동시 수행
+- 분류 모델(운영 Claude Opus 5.6, 기본 설정 Gemini 4 Neon) 1회 호출 (structured output, JSON 스키마 강제)로 섹션 배치 + 중요도 정렬 + 중복/과거 기사 최종 확인 + 무관 기사 탈락을 동시 수행
 - 섹션 구조(2026-12-18, 변호사 수작업본 12-14~18과 같게): 섹션 키 → 표기
   - `special_counsel` → 1️⃣ 특검 분야 (내란·계엄 재판·수사, 내란 특수본 포함)
   - `defense_general`·`defense_nk_alliance`·`defense_industry`·`defense_intl_law` → 2️⃣ 국방·군 법무 분야 — [국방 일반] [북한·한미동맹] [방산·미래전 등] [국제·국제법 등]
@@ -208,7 +211,8 @@ GitHub Actions (cron 06:20 KST 1회)
  ├─ 3a. expert feeds  : 해외 국제법 전문 블로그 RSS 최근 글을 후보에 추가(실패해도 계속)
  ├─ 3b. pre-filter    : 기발송 URL 제외 + 과거 기사·발행일 표기 없는 매체 기사 제외(미복원 구글 링크만 유지)
  ├─ 4. gemini dedupe : (선택) 본문 기반 중복 묶기 + 과거 기사 판단
- ├─ 5. classify      : Gemini 4 Neon 1회 호출 (분류+중복/과거기사·최근 발송본 재보도 최종확인+정렬, JSON 강제, 일시 오류 재시도·대체 없음)
+ ├─ 5. classify      : 분류 모델 1회 호출 (분류+중복/과거기사·최근 발송본 재보도 최종확인+정렬, JSON 강제)
+ │                     운영: Claude Opus 5.6 → 실패 시 재전송 1회 → Gemini 4 Neon 대체(실행 페이지 경고) / 기본 설정: Gemini 4 Neon, 재시도만·대체 없음
  ├─ 5b. final dedupe : (선택) 최종 선정본만 Gemini로 다시 보여 섹션을 달리한 같은 사건 기사 제거(정원 폐지 대응)
  ├─ 6. freshness     : 최종 선정 기사 발행 시각 재검증(발행일 확인 불가 기사 제외)
  ├─ 6a. coverage     : (선택) 싣지 않은 국방·특검 기사에서 빠진 주제를 Gemini로 찾아 보탬 + 국방 3건 미만이면 국방일보로 보충
@@ -226,7 +230,7 @@ GitHub Actions (cron 06:20 KST 1회)
 | 해외 국제법 전문 블로그 수집 | `src/expert_feeds.py` |
 | 오늘의 주요 일정 정형 기사 검색 | `src/schedules.py` |
 | 1차 로컬 중복 제거 + 2차 Gemini 콘텐츠 필터 | `src/dedupe.py` |
-| 3차 분류 (Gemini 4 Neon, 최종 안전망; Claude 경로 선택 가능) | `src/classify.py` |
+| 3차 분류 (최종 안전망; Claude 경로·Gemini 경로, 재전송·공급자 대체) | `src/classify.py` |
 | 국방·특검 주제 누락 점검·보충 매체 | `src/coverage.py` |
 | 조간 1면 톱 수집 | `src/frontpage.py` |
 | 조판 | `src/format_newsletter.py` |
@@ -278,9 +282,18 @@ GitHub Actions (cron 06:20 KST 1회)
 - 빈 문자열·공백뿐인 값은 지정하지 않은 것으로 본다(GitHub Actions는 없는 값을 `""`로 넘긴다). 가리키는 폴더가 없으면 만들지 않고 변수 이름이 든 오류로 끝낸다(오타로 엉뚱한 곳에 쌓이는 것을 막음). 값이 프로그램 폴더 자신이면 덮어쓰기를 적용하지 않는다.
 - 덮어쓰기 규칙: **최상위 키 단위로 통째로 바꾼다**(깊은 병합 없음). 중첩 항목 일부만 바꾸려면 그 최상위 키 전체를 적는다.
 - 덮어쓰기 파일이 비었거나 주석뿐이면 덮어쓰기가 없는 것과 같다. 최상위가 `키: 값` 형식이 아니거나 YAML 문법이 틀리면 파일 이름이 든 오류로 끝낸다.
-- 값 없이 키만 적은 항목(`keywords:`)은 무시하고 기본값을 유지하며 경고를 남긴다. 프로그램이 모르는 최상위 키는 경고를 남기고 그대로 적용한다(오타 발견용). 기본 `config.yaml`에는 없지만 코드가 읽는 선택 키(`classify_effort`·`classify_max_tokens`·`classify_thinking`·`gemini_classify_retry_delay`·`gemini_content_filter`)는 경고 대상이 아니다.
+- 값 없이 키만 적은 항목(`keywords:`)은 무시하고 기본값을 유지하며 경고를 남긴다. 프로그램이 모르는 최상위 키는 경고를 남기고 그대로 적용한다(오타 발견용). 기본 `config.yaml`에는 없지만 코드가 읽는 선택 키(`claude_classify_attempts`·`claude_classify_retry_delay`·`classify_effort`·`classify_max_tokens`·`classify_thinking`·`gemini_classify_retry_delay`·`gemini_content_filter`)는 경고 대상이 아니다.
 - **필수 키 조기 확인**(`classify.missing_classify_key`, `main.generate`): 설정을 읽은 직후, 수집을 시작하기 전에 분류에 꼭 필요한 키를 확인한다. `classify_provider: gemini`이고 `classify_fallback: false`인데(기본 설정) `GEMINI_API_KEY`가 없으면 `GEMINI_API_KEY가 없습니다 — 수집을 시작하지 않고 중단합니다`로 끝낸다 — 이전에는 수 분간 수집한 뒤 분류 단계에서 같은 원인으로 실패했다. Claude로 분류하거나 Claude로 대체할 수 있는 설정은 미리 판단하지 않는다. `run.yml`의 `required: true`는 secret을 넘겼는지만 보고 값이 있는지는 보지 않으므로 이 확인이 필요하다.
-- `python -m src.main paths`: 설정·발송본·산출물 위치와 덮어쓴 키를 JSON 한 줄로 출력한다(키: `data_dir`·`default_config`·`override_config`·`override_keys`·`archive_dir`·`out_dir`). 파일을 만들지 않고 네트워크를 쓰지 않는다. 데이터 폴더를 지정했을 때 `generate`는 시작할 때 `데이터 폴더: … (설정 덮어쓰기: …)`를 로그에 남긴다.
+- `python -m src.main paths`: 설정·발송본·산출물 위치와 덮어쓴 키를 JSON 한 줄로 출력한다(키: `data_dir`·`default_config`·`override_config`·`override_keys`·`archive_dir`·`out_dir`·`operating_config`·`operating_keys`). 파일을 만들지 않고 네트워크를 쓰지 않는다. 데이터 폴더를 지정했을 때 `generate`는 시작할 때 `데이터 폴더: … (설정 덮어쓰기: …)`를 로그에 남긴다.
+
+**운영 설정 파일 — `NEWSLETTER_CONFIG_OVERRIDE` (`src/settings.py`, 2026-12-25)**
+
+이 저장소의 매일 발송만 기본 설정과 다른 값을 쓰기 위한 덮어쓰기 층이다. 기본 `config.yaml`을 바꾸면 불러 쓰는 사람의 기본값까지 바뀌므로(v1 약속 위반), 운영에만 적용할 값은 따로 둔다.
+
+- 환경변수 `NEWSLETTER_CONFIG_OVERRIDE`가 가리키는 파일의 최상위 키를 기본 설정 위에 통째로 덮어쓴다. 상대 경로는 프로그램 폴더 기준이다. 빈 값은 지정하지 않은 것으로 보고, 가리키는 파일이 없으면 변수 이름이 든 오류로 끝낸다.
+- 적용 순서: 기본 `config.yaml` ← 이 파일 ← 데이터 폴더의 `config.yaml`. 값 없는 키·모르는 키·형식 오류 처리는 데이터 폴더 덮어쓰기와 같다. `generate`는 이 파일이 적용되면 `운영 설정 덮어쓰기: <파일> (<키>)`를 로그에 남긴다.
+- 지정하는 곳은 `newsletter.yml`의 작업 `env` 한 곳뿐이다(`NEWSLETTER_CONFIG_OVERRIDE: config.operating.yaml`). `run.yml`·복합 액션·`model-eval.yml`·시험·로컬 실행은 지정하지 않으므로 기본 설정 그대로 돈다(시험 `tests/test_operating_config.py`가 확인). 이것이 두 벌의 실행 단계(`newsletter.yml`과 복합 액션) 사이의 의도된 차이다.
+- `config.operating.yaml`(이 저장소 운영값): `classify_provider: anthropic`, `model: claude-opus-5-6`, `classify_thinking: adaptive`, `classify_effort: high`, `classify_max_tokens: 64000`, `classify_fallback: true`, `claude_classify_attempts: 2`. 앞의 다섯 값은 실측한 조건(`scripts/eval_models.py`의 `O56-high`)과 같아야 하며 시험이 묶는다. Neon으로 되돌리려면 `newsletter.yml`의 그 `env` 줄을 지운다.
 
 **PR 점검 — `selftest.yml`**: `pull_request`(코드·시험·워크플로 경로가 바뀐 경우)와 수동 실행. `permissions: contents: read`. 두 작업: `unit`(`pip install -r requirements.txt "pytest>=8,<10"` → `python -m pytest tests`), `layout`(프로그램을 `program/`에 내려받고 `data/config.yaml`에 `lookback_hours: 12`만 둔 뒤 복합 액션을 `mode: check`로 실행해 위치·덮어쓴 키가 맞는지, 데이터 폴더와 프로그램 폴더에 파일이 생기지 않는지 확인). 키를 쓰지 않고 커밋·발송도 없다. `run.yml` 전체 경로(생성·데이터만 커밋·발송)는 시작용 저장소에서 수동 실행으로만 확인한다 — 이 저장소에서 키와 함께 끝까지 돌리면 운영 발송본을 덮어쓰고 운영 채팅으로 다시 발송하기 때문이다.
 
@@ -297,7 +310,7 @@ GitHub Actions (cron 06:20 KST 1회)
 | `requests` | HTTP (RSS, 링크 해석, 본문 fetch, 각 API 호출) |
 | `PyYAML` | config.yaml 로드 |
 | `rapidfuzz` | 1차 로컬 중복 제거 유사도 계산 |
-| `anthropic` | Claude API (측정 스크립트·`classify_provider: anthropic` 경로) |
+| `anthropic` | Claude API (이 저장소 운영의 3단계 분류·측정 스크립트·`classify_provider: anthropic` 경로) |
 | `google-genai` | Gemini API (2단계 콘텐츠 필터 + 3단계 분류) |
 | `trafilatura` | 원문 페이지에서 본문 전체 추출 |
 | `googlenewsdecoder` | 구글 뉴스 리다이렉트 링크 디코딩 |
@@ -307,25 +320,28 @@ GitHub Actions (cron 06:20 KST 1회)
 |---|---|---|
 | `GEMINI_API_KEY` | Gemini API (2단계 필터 + 3단계 분류) | ✅ |
 | `NAVER_CLIENT_ID` / `NAVER_CLIENT_SECRET` | NAVER API HUB Application의 Client ID / Client Secret — 네이버 뉴스 검색 API(수집 보강·일정 기사 검색, 2026-12-18, API HUB 이관 2026-12-19) | 선택 (없으면 건너뜀) |
-| `ANTHROPIC_API_KEY` | Claude API (모델 비교 측정·Claude 경로) | 측정 시 |
+| `ANTHROPIC_API_KEY` | Claude API — 이 저장소 매일 발송의 3단계 분류(Opus 5.6), 모델 비교 측정 | 이 저장소 운영 ✅ (없거나 실패하면 Gemini 4 Neon으로 대체되고 실행 페이지에 경고) · 불러 쓰는 실행은 선택 |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | 텔레그램 발송 | ✅ (없으면 발송 건너뜀) |
 
 이 프로그램을 불러 쓰는 저장소(§4 "버전 호출")는 **자기 저장소에 같은 이름으로** 등록하고, 실행 파일의 `secrets:`에서 하나씩 넘긴다. `run.yml` 기준으로는 `GEMINI_API_KEY`만 필수이고 나머지는 선택이다.
 
 ### 주요 config.yaml 키
+"운영"은 이 저장소 매일 발송이 `config.operating.yaml`로 덮어쓰는 값이다(§4 "운영 설정 파일"). 적지 않은 키는 운영도 기본값을 쓴다.
+
 | 키 | 설명 | 기본값 |
 |---|---|---|
-| `model` | `classify_provider: anthropic`일 때 분류 Claude 모델 | `claude-sonnet-5-5` |
-| `classify_provider` | 3단계 분류 공급자 `anthropic`/`gemini` (config 현재값 `gemini`, 키 미지정 시 `anthropic`) | `gemini` |
-| `classify_fallback` | `false`면 Gemini 분류 실패(재시도 후) 시 Claude로 대체하지 않고 예외를 낸다(워크플로 실패로 드러남). 측정 스크립트도 항상 `false`. `true`면 `model`(Claude)로 대체 | `false`(키 미지정 시 `true`) |
+| `model` | `classify_provider: anthropic`일 때 분류 Claude 모델 | `claude-sonnet-5-5` (운영 `claude-opus-5-6`) |
+| `classify_provider` | 3단계 분류 공급자 `anthropic`/`gemini` (기본 config 값 `gemini`, 키 미지정 시 `anthropic`) | `gemini` (운영 `anthropic`) |
+| `classify_fallback` | 주 공급자가 재시도까지 실패했을 때 다른 공급자로 대체할지. `classify_provider: gemini`는 `false`가 아니면 Claude(`model`)로 대체(키 미지정 시 대체), `classify_provider: anthropic`은 `true`일 때만 Gemini(`gemini_classify_*`)로 대체(키 미지정 시 대체 없음). 대체 없이 실패하면 예외 → 워크플로 실패. 측정 스크립트는 항상 `false` | `false` (운영 `true`) |
+| `claude_classify_attempts` / `claude_classify_retry_delay` | Claude 분류에서 다시 보낼 만한 실패일 때 같은 모델로 보내는 총 횟수·첫 대기(초, 이후 2배) (선택) | `1` / `15` (운영 `2` / `15`) |
 | `gemini_classify_attempts` / `gemini_classify_retry_delay` | Gemini 분류 일시 오류 시 같은 모델 재시도 횟수(총 시도)·첫 대기(초, 이후 2배) | `3` / `15` |
 | `gemini_classify_model` / `gemini_classify_thinking_level` | `classify_provider: gemini`일 때 분류 모델·사고 수준 | `gemini-4-neon` / `MEDIUM` |
 | `gemini_classify_thinking_level` | Gemini 분류 사고 수준(`thinking_config.thinking_level`) | `MEDIUM` |
 | `gemini_content_filter` | `false`이면 2단계 Gemini 콘텐츠 필터 생략 | `true` |
 | `final_duplicate_check` | 분류 뒤 선정 기사만 Gemini로 다시 보여 섹션을 달리한 같은 사건 기사 제거(§3.4) | `true` |
-| `classify_thinking` | 분류 사고 설정 `off`/`adaptive` (선택) | `off` |
-| `classify_effort` | 분류 `output_config.effort` (선택) | 모델 기본값 |
-| `classify_max_tokens` | 분류 출력 한도(사고 토큰 포함) | 8000 |
+| `classify_thinking` | 분류 사고 설정 `off`/`adaptive` (선택) | `off` (운영 `adaptive`) |
+| `classify_effort` | 분류 `output_config.effort` (선택) | 모델 기본값 (운영 `high`) |
+| `classify_max_tokens` | 분류 출력 한도(사고 토큰 포함) | 8000 (운영 64000) |
 | `gemini_model` | 2단계 콘텐츠 필터에 사용할 Gemini 모델 (config 현재값 `gemini-4-hydrogen`, 키 미지정 시 코드 기본값) | `gemini-4-hydrogen` |
 | `lookback_hours` | 수집 시효(시간) | 24 |
 | `freshness_drop_unverified` | 발행일 확인 불가 기사 제외(fail-closed) — 분류 전(원문 복원된 기사)·최종(전체) | `true` |
@@ -364,6 +380,19 @@ GitHub Actions (cron 06:20 KST 1회)
   - 판정 기준(결과를 보기 전에 정함): **Neon 이상** — 판정오류합 평균이 Neon 이하이고 종합 점수 평균이 Neon 이상이며 실행 오류(거부·형식 실패) 0건. **동급** — 차이가 판정오류합 1건 이내·종합 0.5점 이내(반복 3회로는 우열을 가릴 수 없는 범위, 전환 여부는 운영자가 정한다). **미달** — 그 밖, 현행 유지.
   - 1회 비용 추정(반복 3회, 후보 약 390건 가정, 실측 전): Claude 약 $12~16(Opus 5.6 ×3 약 $4~6.5, Sonnet 5.6 ×3 약 $2~3.3, 심사 ×9 약 $6) + Gemini 약 $3. 출력(사고 포함) 토큰은 가정이며, 심사 캐시가 읽히지 않으면 합계가 약 $30으로 는다.
   - 한계: 심사 모델(Fable 5.2)이 후보 둘과 같은 회사 모델이라 편향 가능성을 배제할 수 없다 — 조건별 조판본(`newsletter_<조건>_<회차>.txt`)을 사람이 함께 본다. 하루치 후보 3회 반복이라 변동이 크다(12-12의 두 측정에서 같은 조건인 2단계 경유 Neon의 오류 합이 2.5와 0.67로 갈렸다). Gemini 조건은 운영 코드가 일시 오류·차단·형식 이상에 같은 모델로 최대 3회까지 다시 시도한 뒤의 결과이고 Claude 조건은 1회 시도라, 실행 오류 건수는 이 차이를 감안해 읽는다(다시 시도한 횟수는 보고서에 남지 않는다). Opus 5.6은 30일 데이터 보관 설정이 필요해, 데이터 무보관(ZDR) 조직의 키로는 사전 점검에서 실패한다.
+  - **3차 실측 결과(2026-12-25, run 51778801089, 커밋 8ca953d)**: 반복 3회, 2단계 입력 576건(네이버 검색 539건), 3단계 입력 375건, 심사 `claude-fable-5-2`/high, 실행 오류·미채점 0건.
+
+    | 조건 | 판정오류합(심사, 실행별 → 평균) | 일관 재집계(실행별 → 평균) | 종합(10) | 선정 건수 | 3단계 $/회 | 지연 |
+    |---|---|---|---|---|---|---|
+    | `GN-medium`(당시 현행) | 1·3·3 → 2.33 | 1·4·4 → 3.0 | 7·7·7 | 112·102·106 | 0.736 | 140초 |
+    | `O56-high` | 0·2·0 → 0.67 | 1·2·0 → 1.0 | 8·7·8 | 100·99·100 | 1.035 | 54초 |
+    | `S56-high` | 1·2·3 → 2.0 | 3·4·7 → 4.67 | 7·8·8 | 80·78·80 | 0.602 | 94초 |
+
+    - 판정: `O56-high`는 미리 정한 기준으로 **Neon 이상**(판정오류합 0.67 ≤ 2.33, 종합 7.67 ≥ 7.0, 실행 오류 0건). `S56-high`는 심사 합계로는 Neon 이하지만 재집계에서 뒤집힌다(4.67 대 3.0 — 선정이 약 80건으로 적어 누락이 많다).
+    - 일관 재집계: 심사가 한 번이라도 지적한 11개 항목(중복 쌍 4·과거 1·무관 1·누락 5) 가운데 5개를 실행마다 다르게 적용했다. 재집계는 지적된 항목을 모든 실행에 똑같이 적용해 다시 센 산술이며 새 판정이 아니다. 재집계를 나누면 중복은 Neon 2.0·Opus 0.33·Sonnet 1.0, 중복 외는 Neon 1.0·Opus 0.67·Sonnet 3.67이다 — Opus의 우위(2.0건) 가운데 1.67건이 중복 건수 차이다.
+    - 한계: ① 측정은 3단계 출력만 채점한다. 운영은 그 뒤에 주제 누락 점검과 최종 중복 점검(§3.4)을 더 거치므로, 중복에서 난 차이는 발송본에서는 더 작을 수 있다. ② 당시 3단계는 한 줄 요약도 만들었고 종합 점수는 요약을 함께 본 값이다(그 뒤 요약 제거). ③ 하루치 후보 3회 반복이고 심사가 후보 둘과 같은 회사 모델이다.
+    - 측정 비용(보고서 기록분): Claude $12.14(심사 7.23 + Opus 3.11 + Sonnet 1.81), Gemini $2.87. 사전 점검·동적 검색 몫은 기록되지 않는다.
+    - 결정(2026-12-25 사용자): 이 저장소의 3단계 분류를 `claude-opus-5-6`으로 바꾼다. 불러 쓰는 실행의 기본 설정은 Neon 그대로 둔다(§4 "운영 설정 파일"). 측정 묶음의 '현행' 기준(`GN-medium`)은 바꾸지 않았다.
 - 2단계 실측(2026-12-12, run 48985398794, 후보 137건, 각 3회): 과거 기사 제외 중 심사가 최근 기사로 본 오판 flash 9/19(회당 3건)·hydrogen 2/11(회당 0.7건). 각 1회차 결과를 Neon에 넣은 최종본은 회당 오류 합 flash 4.33·hydrogen 3.33, 종합 6.0·6.33(차이는 변동 범위 수준). 2단계 정확도 차이와 월 약 +$5 비용을 근거로 hydrogen으로 전환했다.
 - `EVAL_SET=stage2`: 2단계 flash 대 hydrogen 비교. 각 2단계 1회차 결과를 운영 3단계(Neon)에 넣고, 3단계 심사는 2단계 이전 전체 후보 기준으로 해 2단계가 잘못 뺀 중요 기사(중요 누락)·놓친 과거 기사(과거 잔존)가 점수에 반영된다. 2단계 각 조건은 반복 횟수만큼 따로 채점한다. 측정에서는 `gemini_content_filter`를 강제로 켜고, 2단계 토큰 사용이 0이면(필터 미실행) 실패로 기록해 중단한다. 기사는 2단계 이전 위치(`_eval_idx`)로 되돌려 채점하고, hydrogen 3단계 입력은 `candidates_stage3_input_hydrogen.json`으로 남긴다. 실행: Actions → model-eval → Run workflow(`eval_set=stage2`).
 - `EVAL_SET=confirm`: Neon 확정 전 확인 측정 — 2단계 통과+Neon, 2단계 생략+Neon, 2단계 생략+Opus 5.5 medium, 반복 3회. 3단계는 운영 코드(`classify`)를 그대로 호출한다.
@@ -377,9 +406,12 @@ GitHub Actions (cron 06:20 KST 1회)
 
 ## 5. 비기능 요구사항
 
-- **비용**: 인프라 0원(공개 저장소 기준 Actions 무제한). Gemini 실행당 약 $0.50(2단계 hydrogen ~$0.22 + 3단계 Neon ~$0.29, 2026-12-12 실측), 월 약 $15. 유료 결제(자동 충전) 전제. Claude는 운영 발송에 쓰지 않음(측정·Claude 경로 전용)
-- **토큰/시간 상한**: 후보 185건 상한(1차) → Gemini 4 Hydrogen으로 추가 축소 → Neon 호출 1회(일시 오류 시 최대 3회). 본문 발췌는 `CONTENT_EXCERPT_CHARS`로 상한 고정
-- **안정성**: RSS 개별 키워드 실패는 건너뛰고 계속, 링크 복원·본문 추출·발행시각 추출 실패는 각각 그레이스풀 폴백, 2단계 Gemini 필터 실패는 원본 후보로 계속 진행. 3단계 Neon은 재시도 후에도 실패하면 대체 없이 워크플로 실패(GitHub 알림)로 드러낸다. 이때 당일분은 발송되지 않으며, 다음 예약 실행이 자동으로 다시 보내지는 않으므로 수동 재실행(`force=true`)으로 복구한다(백업 크론은 2026-10-09 단순화로 제거 — §3.8)
+- **비용**(2026-12-25 기준): 인프라 0원(공개 저장소 기준 Actions 무제한). 유료 결제(자동 충전) 전제.
+  - Claude(3단계 Opus 5.6): 실행당 약 $1.04 → 월 약 $31. 3차 실측(run 51778801089) 3회 평균이며 후보 375건·입력 약 22.7만 토큰 기준이다. 재전송이 일어난 날은 최대 2배가 든다. 운영자의 Claude Max 요금제 월 API 크레딧(약 $100, 2026-12-25 운영자 설명)으로 충당하는 것을 전제로 한 전환이다 — 크레딧이 저장소 키의 Console 조직에 적용되는지는 운영자가 확인한다(SETUP).
+  - Gemini(보조 단계): 실행당 약 $0.93 → 월 약 $28. 운영 실행 51670376175(2026-12-24 21:34 UTC) 로그의 토큰 수에 측정 스크립트 단가를 곱한 값으로, 2단계 hydrogen $0.72 + 주제 누락 점검 $0.22다. 2차 동적 검색어와 최종 중복 점검은 토큰이 로그에 남지 않아 빠져 있다. 분류가 Neon으로 대체된 날은 Neon 몫(같은 실행 기준 $0.89)이 더 든다.
+  - 전환 전: 같은 실행 기준 Gemini만 약 $1.83(3단계 Neon $0.89 포함) → 월 약 $55. 이전 문서의 '실행당 약 $0.50, 월 약 $15'(2026-12-12 실측)는 후보가 137건이던 때의 값이다 — 네이버 검색 추가(2026-12-18) 뒤 2단계 입력이 576건으로 늘었다(3차 실측)
+- **토큰/시간 상한**: 후보 185건 상한(1차) → Gemini 4 Hydrogen으로 추가 축소 → 분류 호출 1회(운영: Claude 최대 2회, 그래도 실패하면 Neon 최대 3회 / 기본 설정: Neon 최대 3회). 본문 발췌는 `CONTENT_EXCERPT_CHARS`로 상한 고정
+- **안정성**: RSS 개별 키워드 실패는 건너뛰고 계속, 링크 복원·본문 추출·발행시각 추출 실패는 각각 그레이스풀 폴백, 2단계 Gemini 필터 실패는 원본 후보로 계속 진행. 3단계는 이 저장소 운영에서 Claude Opus 5.6 → 같은 모델 재전송 1회 → Gemini 4 Neon 대체 순으로 넘어가고(대체되면 실행 페이지 경고), Neon까지 실패하면 워크플로 실패(GitHub 알림)로 드러낸다. 기본 설정(불러 쓰는 실행)은 Neon이 재시도 후에도 실패하면 대체 없이 워크플로 실패다. 이때 당일분은 발송되지 않으며, 다음 예약 실행이 자동으로 다시 보내지는 않으므로 수동 재실행(`force=true`)으로 복구한다(백업 크론은 2026-10-09 단순화로 제거 — §3.8)
 - **보안**: 모든 키는 GitHub Secrets, 저장소에 평문 저장 금지. 불러 쓰는 경우 키는 부르는 쪽 저장소의 Secrets에만 있고, 이 저장소·릴리스·발송본에는 들어가지 않는다. 키를 쓰는 워크플로(`newsletter.yml`·`model-eval.yml`)는 PR·푸시로 돌지 않으며, PR에서 도는 `selftest.yml`은 키를 쓰지 않는다
 
 ---
@@ -411,6 +443,8 @@ GitHub Actions (cron 06:20 KST 1회)
 | **원문 페이지 접근 실패(봇 차단 등)** | `resolve_links`가 개별 기사 단위로 실패해도 예외 전파 없이 `full_text`/`page_published`를 `None`으로 남기고 계속 진행 — 본문은 RSS 요약(description)으로 대체되고, 발행일은 URL 날짜도 없으면 최종 재검증에서 미확인으로 제외됨(`freshness_drop_unverified`). 단, 네이버 검색 API로 들어온 기사는 네이버 등록 시각(`naver_published`)이 수집 범위 안이면 페이지를 못 읽어도 남는다(§3.6 2-1) |
 | **텔레그램 2번째 청크 `ConnectionResetError` 및 분할 경계 누락(2026-12-05·12-10 발견)** | 전문이 4,000자를 넘어 2개 청크로 분할 발송될 때 (1) 첫 청크 전송 직후 연속 호출된 두 번째 `requests.post`에서 `ConnectionResetError(104, 'Connection reset by peer')`가 간헐적으로 발생해 재시도 없이 루프가 중단되면서 뒷부분(12/10은 5번 일정 섹션 본문 전체)만 누락되었고, (2) 단순 줄바꿈(`\n`) 기준 분할이라 섹션 제목만 1번 청크 말미에 고립되거나 기사 제목과 URL 줄이 1·2번 청크로 찢어지는 현상(12/02·03·05)이 함께 확인됨. **대응**: (1) `src/deliver.py`에 `_request_with_retry`(일시적 연결·타임아웃 오류 및 HTTP `429`/`5xx` 발생 시 `Connection: close`로 새 연결을 열어 최대 4회 지수 백오프 재시도)를 도입해 청크별 개별 재시도 및 텔레그램 API 호출에 적용, (2) 다중 청크 간 0.5초 간격 유지 및 `_split_text`가 완결된 기사(URL 줄/단일 불릿) 뒤·섹션 경계에서만 분할하도록 개선, (3) `workflow_dispatch`에서 재생성 없이 기존 당일 아카이브로 텔레그램 재발송할 수 있게 보강(현재 `resend` 입력) |
 | **공용 러너 IP의 `news.google.com` `HTTP 429` 속도 제한으로 인한 키워드·링크 복원 일부 누락(2026-12-02·12-10 발견)** | GitHub Actions 공용 러너 IP에서 83개 키워드 RSS 병렬 수집(`workers=8`) 직후 후보 ~140건의 구글 뉴스 링크 복원(`workers=12`, 기사당 2회 이상 연속 호출)이 백오프 없이 몰리면서 간헐적으로 일부 키워드 수집과 링크 복원이 `429 Too Many Requests`로 실패해 긴 `news.google.com/rss/articles/...` 링크가 본문에 그대로 노출됨. **대응**: (1) `src/collect.py`에 `news.google.com` 전용 `_google_news_request`(공유 세마포어 동시성 4·요청 간 최소 0.1초 간격·한 스레드 `429` 감지 시 전체 워커 공유 쿨다운 및 최대 4회 지수 백오프 재시도)를 도입, (2) `collect_all`과 `resolve_links` 모두 1차 실패분에 대해 3초 쿨다운 후 저속(`workers=2`) 2차 재시도 패스를 추가, (3) Gemini·Claude 호출(~30~50초 자연 쿨다운) 직후 최종 선정 기사에 미복원 링크가 남아 있으면 `generate()`에서 마지막으로 한 번 더 복원 재시도 |
+| **분류 모델 대체가 조용히 이어짐(2026-12-25)** | Claude 크레딧 소진, 키 만료·권한 문제, 조직의 데이터 보관 설정 변경(Opus 5.6은 30일 보관이 필요해 무보관(ZDR) 조직의 키는 400으로 거절된다) 등으로 매일 Neon으로 대체되면 Gemini 비용이 다시 나간다. 대응: 실행 페이지의 `분류 모델 대체` 경고와 로그(`3단계 분류 모델: …`). 한계: 경고는 실행 페이지에만 보이고 알림(메일·텔레그램)은 오지 않는다 |
+| **Opus 5.6 전환 근거의 한계(2026-12-25)** | 근거는 하루치 후보 3회 반복 측정 한 번이고, 심사가 후보와 같은 회사 모델이며, 3단계 출력만 채점했다(§4 3차 실측 결과의 한계). 대응: 발송본 품질이 나빠 보이면 `newsletter.yml`의 `NEWSLETTER_CONFIG_OVERRIDE` 줄을 지워 즉시 Neon으로 되돌린다. Claude 2회와 Neon 3회가 모두 실패하는 날은 생성이 약 10분 늦어진다(작업 제한 90분 안) |
 
 ---
 
@@ -428,7 +462,8 @@ GitHub Actions (cron 06:20 KST 1회)
 | M8 | 3단계 필터링(로컬 특이단어 신호 + Gemini 콘텐츠 필터 + Claude 최종 안전망) + 신선도 이중 검증(페이지 메타태그) | v2.0 포함 |
 | M9 | 3단계 분류 Gemini 4 Neon(MEDIUM) 전환(대체 경로 없음, 같은 모델 재시도) + 발송 채널 텔레그램 단일화 — 2026-12-12 모델 비교 실측 근거 | v3.0 |
 | M10 | 버전 호출 릴리스 — 데이터 폴더 분리(`NEWSLETTER_DATA_DIR`·설정 덮어쓰기), 호출 진입점 `run.yml`, PR 점검 `selftest.yml`, 수동 릴리스 `release.yml`·`CHANGELOG.md`(2026-12-25, PR #21·#23 병합). 같은 날 시험판 `v1.0.0-rc.1`과 시작용 저장소 `newsletter_v2-starter`를 거쳐 정식 `v1.0.0` 릴리스(`@v1` 태그 생성, 시작용 저장소 `@v1` 전환) 완료. 실측한 범위와 하지 않은 범위는 §6 위험 (8) | v1.0.0 릴리스 |
-| 추후 | 임시 서브섹션 운영, 수신자 확대, 품질 튜닝, 2단계 hydrogen 전환 측정, `newsletter.yml`을 `run.yml` 호출로 통합 | 백로그 |
+| M11 | 이 저장소 3단계 분류를 Claude Opus 5.6으로 전환(실패 시 재전송 뒤 Gemini 4 Neon 대체) — 운영 설정 파일(`NEWSLETTER_CONFIG_OVERRIDE`·`config.operating.yaml`), Claude 재전송, 대체 경고. 근거: 3차 실측(2026-12-25), 사용자 결정. 불러 쓰는 실행의 기본 설정은 그대로 | 2026-12-25 |
+| 추후 | 임시 서브섹션 운영, 수신자 확대, 품질 튜닝, 2단계 hydrogen 전환 측정, `newsletter.yml`을 `run.yml` 호출로 통합, 측정 묶음의 '현행' 기준을 운영 조건(Opus 5.6)으로 갱신, 보조 단계(2단계·주제 누락 점검·최종 중복 점검)의 Claude 전환 여부 측정 | 백로그 |
 
 ---
 
