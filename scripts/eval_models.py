@@ -617,7 +617,7 @@ def main() -> None:
     for r in s2:
         r.pop("kept_articles", None)
 
-    # 현행일치 기준: 현행 운영 조건(GN-medium), 그 조건이 없는 묶음에서는 예전 현행(S-off)
+    # 현행일치 기준: 측정 기준 조건(GN-medium — 기본 설정), 그 조건이 없는 묶음에서는 예전 현행(S-off)
     ref_name = next((n for n in ("GN-medium", "S-off") if n in STAGE3), None)
     ref = next((r for r in s3 if r["cond"] == ref_name and r["rep"] == 1 and "selected" in r), None)
     s2_cost = {"raw": 0, **{kind: mean([r["stats"].get("cost_usd") for r in s2 if r["cond"] == cond]) or 0

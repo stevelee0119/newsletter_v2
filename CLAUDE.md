@@ -36,7 +36,7 @@
 
 1. **두 벌의 실행 단계를 함께 고친다**: `.github/workflows/newsletter.yml`의 실행 단계와
    `.github/actions/newsletter/action.yml`은 같은 결과를 내야 한다. 한쪽을 바꾸면 다른 쪽도 바꾼다.
-   의도된 차이는 하나다: `newsletter.yml`만 `NEWSLETTER_CONFIG_OVERRIDE`로 운영 설정(`config.operating.yaml`,
+   설정 면에서 의도된 차이는 하나다: `newsletter.yml`만 `NEWSLETTER_CONFIG_OVERRIDE`로 운영 설정(`config.operating.yaml`,
    3단계 분류 = Claude Opus 5.6)을 덮어쓴다(2026-12-25). `action.yml`·`run.yml`에는 이 변수를 넣지 않는다 —
    불러 쓰는 실행은 기본 설정으로 돈다(`tests/test_operating_config.py`).
 2. **v1 동안 깨지 않는다**: `run.yml`의 경로·secrets·inputs의 이름과 의미, 데이터 폴더 구조

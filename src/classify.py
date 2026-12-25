@@ -341,7 +341,8 @@ def _claude_retryable(e: Exception) -> bool:
 
     다시 보낸다: 완결되지 않았거나 읽을 수 없는 응답, 연결·시간 초과, HTTP 408·409·429·5xx, 스트림 도중 온 오류
     (SDK가 처음 응답의 상태 200을 달아 낸다). 다시 보내지 않는다: 거부(refusal), 그 밖의 4xx(요청 형식·인증·
-    잔액·권한·모델 없음), 그 밖의 예외(키가 없으면 SDK가 요청 전에 TypeError를 낸다) — 기다려도 결과가 같다.
+    권한·모델 없음), 그 밖의 예외(키가 없으면 SDK가 요청 전에 TypeError를 낸다) — 기다려도 결과가 같다.
+    지출 한도 도달은 SDK가 429로 내므로 다시 보내는 쪽에 든다.
     """
     if isinstance(e, _ClaudeResponseError):
         return e.retryable
