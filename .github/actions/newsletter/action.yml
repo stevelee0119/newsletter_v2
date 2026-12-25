@@ -3,6 +3,7 @@ description: "뉴스레터 생성·커밋·발송 단계. run.yml이 쓰는 내�
 
 # newsletter.yml(운영자의 매일 발송)과 같은 결과를 내야 한다 — 한쪽 실행 단계를 바꾸면 다른 쪽도 함께 바꿀 것(CLAUDE.md).
 # newsletter.yml과 다른 점: 커밋 메시지 날짜가 KST 기준이고, 푸시 대상이 main 고정이 아니라 실행 중인 브랜치다.
+# 또 newsletter.yml만 운영 설정 파일(config.operating.yaml)을 덮어쓴다 — 여기서는 지정하지 않아 기본 설정 그대로 돈다.
 
 inputs:
   program-path:

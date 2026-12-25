@@ -1,4 +1,4 @@
-"""3단계 분류기 — 1회 호출로 섹션 배치 + 의미 중복 제거 + 중요도 정렬 + 요약(Claude 기본, Gemini 선택·Claude 대체).
+"""3단계 분류기 — 1회 호출로 섹션 배치 + 의미 중복 제거 + 중요도 정렬(Claude 또는 Gemini, 실패 시 서로 대체 가능).
 
 편집 기준은 변호사 수작업본(2026-12-14~18)을 바탕으로 한다(섹션 정의·선호·탈락 규칙).
 """
@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 import anthropic
 
+from .curation import curation_options
 from .dedupe import _content_excerpt, _published_hint
 
 KST = timezone(timedelta(hours=9))
@@ -157,19 +158,50 @@ def _payload(candidates: list[dict]) -> list[dict]:
     ]
 
 
-def _limits_rule(limits: dict) -> str:
-    """규칙 8 문구. 상한이 없으면(2026-12-19 사용자 지시) 기준에 맞는 기사를 모두 싣게 한다."""
+_SAME_EVENT_CHECK = ("규칙 2(같은 사건은 1건만)는 섹션을 가리지 않고 엄격히 적용한다 — 출력 전에 전체 선정 기사를 다시 훑어 "
+                     "섹션을 달리해 같은 사건이 두 번 실리지 않았는지 확인하라.")
+
+
+def _curated_rule(capped: dict, total: int) -> str:
+    """기사 엄선(config curation)을 켰을 때의 규칙 8 — 통과한 기사를 모두 싣는 대신 주요·관심 뉴스만 고르게 한다."""
+    parts = [
+        "엄선한다. 섹션 정의와 위 규칙을 통과한 기사 가운데 '주요 뉴스'와 '관심 뉴스'만 싣는다. 주요 뉴스는 군 법무·법조 "
+        "독자가 오늘 업무상 알아야 하는 기사다 — 법령·제도·정책의 변화, 수사·기소·재판·징계의 진전, 법리적으로 의미 있는 "
+        "판결·결정, 군 사건·사고와 군·안보 상황의 실질적 변화, 주요 인사. 관심 뉴스는 독자층이 주목할 만한 기사다 — 법조·군 "
+        "안팎의 관심이 큰 사건의 새 진전, 독자의 직무에 닿는 쟁점을 짚은 단독·분석·해설. 어느 쪽도 아닌 기사(군·법조와 무관한 "
+        "일반 사건·사고, 단순 동정·발언·행사, 독자의 직무와 관련이 낮은 해외 소식·일반 행정 소식)는 규칙을 통과했더라도 "
+        "싣지 않는다.",
+        "같은 쟁점을 둘러싼 여러 기사(예: 한 탄핵안을 둘러싼 각계 반응, 한 전쟁의 날짜별 전황)는 사건이 서로 달라도 핵심 진전 "
+        "1~2건만 남긴다. 쟁점은 좁게 본다 — 피고인·재판·수사·법안이 서로 다르면 같은 사건군에 속해도 별개의 쟁점이다.",
+        "이 규칙은 규칙 12보다 우선한다 — 새 주제라도 주요 뉴스·관심 뉴스가 아니면 싣지 않는다(다만 보도 매체 수가 적다는 "
+        "이유만으로 빼지는 않는다).",
+    ]
+    if total:
+        parts.append(f"모든 섹션을 합친 기사 수는 {total}건을 넘기지 않는다(규칙 11의 전문 블로그 글 포함). 넘으면 섹션을 "
+                     "가리지 않고 중요도가 가장 낮은 기사부터 뺀다.")
+    parts.append("수를 채우려고 약한 기사를 넣지 마라 — 기사가 적은 날은 적게 싣고, 해당하는 기사가 없는 섹션은 비운다.")
+    if capped:
+        parts.append("섹션별 최대 기사 수: " + json.dumps(capped, ensure_ascii=False) + ".")
+    parts.append(_SAME_EVENT_CHECK)
+    return " ".join(parts)
+
+
+def _limits_rule(limits: dict, curation: dict | None = None) -> str:
+    """규칙 8 문구. 상한이 없으면(2026-12-19 사용자 지시) 기준에 맞는 기사를 모두 싣게 한다.
+
+    curation(curation_options의 반환값)이 켜져 있으면 엄선 문구를 쓴다. 없거나 꺼져 있으면 이전 문구 그대로다.
+    """
     capped = {k: v for k, v in (limits or {}).items() if v}
+    if curation and curation.get("enabled"):
+        return _curated_rule(capped, int(curation.get("total_limit") or 0))
     if capped:
         return "섹션별 최대 기사 수: " + json.dumps(capped, ensure_ascii=False)
     return ("섹션별 기사 수 상한은 없다. 섹션 정의와 위 규칙(독자 관련성·중복·과거 기사)을 통과한 기사는 "
-            "수와 관계없이 모두 싣고, 통과하지 못한 기사는 섹션이 비더라도 싣지 않는다. 상한이 없어도 규칙 2(같은 사건은 "
-            "1건만)는 섹션을 가리지 않고 엄격히 적용한다 — 출력 전에 전체 선정 기사를 다시 훑어 섹션을 달리해 같은 사건이 "
-            "두 번 실리지 않았는지 확인하라.")
+            "수와 관계없이 모두 싣고, 통과하지 못한 기사는 섹션이 비더라도 싣지 않는다. 상한이 없어도 " + _SAME_EVENT_CHECK)
 
 
-def _system(limits: dict) -> str:
-    return SYSTEM_PROMPT.format(section_desc=SECTION_DESC, limits=_limits_rule(limits))
+def _system(limits: dict, curation: dict | None = None) -> str:
+    return SYSTEM_PROMPT.format(section_desc=SECTION_DESC, limits=_limits_rule(limits, curation))
 
 
 def classify(
@@ -180,12 +212,14 @@ def classify(
     config 선택 키(없으면 기존 동작 = Claude):
       classify_provider: "anthropic"(기본) | "gemini"
         gemini이면 gemini_classify_model(기본 gemini-4-neon)·gemini_classify_thinking_level(기본 MEDIUM)로
-        먼저 시도하고, 키 없음·SDK 없음·API 오류·응답 이상이면 경고를 남기고 Claude 경로(model)로 대체한다
-        (발송이 Gemini 장애에 막히지 않게).
-      classify_fallback: true(기본) | false — false면 Gemini 실패 시 대체하지 않고 예외를 그대로 낸다
-        (모델 측정처럼 '대체된 결과'가 곧 측정 실패인 경우용).
-    Claude 경로 선택 키는 _classify_claude 참고.
+        돌린다. anthropic이면 model로 돌린다(선택 키는 _classify_claude 참고).
+      classify_fallback: 주 공급자가 (자기 재시도까지) 실패했을 때 다른 공급자로 대체할지.
+        gemini 쪽은 false가 아니면 Claude(model)로 대체한다(키를 적지 않으면 대체).
+        anthropic 쪽은 true일 때만 Gemini(gemini_classify_*)로 대체한다(키를 적지 않으면 대체 없음 — 이전과 같다).
+        대체 없이 실패하면 예외를 그대로 낸다(모델 측정처럼 '대체된 결과'가 곧 측정 실패인 경우에 false로 둔다).
+        대체 경로까지 실패해도 원래 공급자로 돌아가지 않는다.
     recent_titles: 최근 발송본 기사 제목(규칙 5 — 새 진전 없는 같은 사건 재보도 탈락용). 없으면 생략.
+    stats를 넘기면 실제로 쓴 공급자·모델·토큰을 채우고, 대체됐으면 fallback_from(원래 모델)·fallback_reason을 남긴다.
     """
     if str(config.get("classify_provider") or "anthropic").lower() == "gemini":
         try:
@@ -198,7 +232,27 @@ def classify(
                 stats.clear()
                 stats["fallback_from"] = config.get("gemini_classify_model", "gemini-4-neon")
                 stats["fallback_reason"] = str(e)[:300]
-    return _classify_claude(candidates, config, stats, recent_titles)
+        return _classify_claude(candidates, config, stats, recent_titles)
+
+    try:
+        return _classify_claude(candidates, config, stats, recent_titles)
+    except Exception as e:
+        if config.get("classify_fallback") is not True:
+            raise
+        claude_model = config.get("model", "claude-haiku-4-5")
+        gemini_model = config.get("gemini_classify_model", "gemini-4-neon")
+        reason = str(e)[:300]
+        log.warning("Claude 분류 실패 — Gemini(%s)로 대체: %s", gemini_model, reason)
+        if stats is not None:
+            stats.clear()
+            stats["fallback_from"] = claude_model
+            stats["fallback_reason"] = reason
+        try:
+            return _classify_gemini(candidates, config, stats, recent_titles)
+        except Exception as e2:
+            raise RuntimeError(
+                f"분류 실패 — Claude({claude_model}): {reason} / 대체 Gemini({gemini_model}): {str(e2)[:300]}"
+            ) from e2
 
 
 def missing_classify_key(config: dict, env=None) -> str | None:
@@ -229,12 +283,13 @@ class _GeminiResponseError(RuntimeError):
     """Gemini 분류 응답이 비었거나 필드가 빠졌을 때."""
 
 
-def _gemini_call(client, model: str, level: str, candidates: list[dict], limits: dict, recent_titles=None):
+def _gemini_call(client, model: str, level: str, candidates: list[dict], limits: dict, recent_titles=None,
+                 curation: dict | None = None):
     response = client.models.generate_content(
         model=model,
         contents=_articles_message(candidates, recent_titles),
         config={
-            "system_instruction": _system(limits),
+            "system_instruction": _system(limits, curation),
             "response_mime_type": "application/json",
             "response_json_schema": _schema(),
             "thinking_config": {"thinking_level": level},
@@ -271,6 +326,7 @@ def _classify_gemini(
     from google import genai
 
     limits = config.get("section_limits") or {}
+    curation = curation_options(config)
     model = config.get("gemini_classify_model", "gemini-4-neon")
     level = str(config.get("gemini_classify_thinking_level") or "MEDIUM").upper()
     started = time.monotonic()
@@ -281,7 +337,7 @@ def _classify_gemini(
     delay = float(config.get("gemini_classify_retry_delay", 15))
     for attempt in range(1, attempts + 1):
         try:
-            response, result = _gemini_call(client, model, level, candidates, limits, recent_titles)
+            response, result = _gemini_call(client, model, level, candidates, limits, recent_titles, curation)
             break
         except Exception as e:
             # 같은 모델로만 다시 시도한다(다른 모델로 대체하지 않음). 영구 오류(인증·요청 형식)는 바로 낸다.
@@ -306,6 +362,75 @@ def _classify_gemini(
     return _assemble(result, candidates, limits)
 
 
+class _ClaudeResponseError(RuntimeError):
+    """Claude 분류 응답을 쓸 수 없을 때. retryable이면 같은 요청을 다시 보낼 만하다."""
+
+    def __init__(self, message: str, retryable: bool):
+        super().__init__(message)
+        self.retryable = retryable
+
+
+def _claude_retryable(e: Exception) -> bool:
+    """같은 모델로 다시 보낼 만한 실패인지.
+
+    다시 보낸다: 완결되지 않았거나 읽을 수 없는 응답, 연결·시간 초과, HTTP 408·409·429·5xx, 스트림 도중 온 오류
+    (SDK가 처음 응답의 상태 200을 달아 낸다). 다시 보내지 않는다: 거부(refusal), 그 밖의 4xx(요청 형식·인증·
+    권한·모델 없음), 그 밖의 예외(키가 없으면 SDK가 요청 전에 TypeError를 낸다) — 기다려도 결과가 같다.
+    지출 한도 도달은 SDK가 429로 내므로 다시 보내는 쪽에 든다.
+    """
+    if isinstance(e, _ClaudeResponseError):
+        return e.retryable
+    if isinstance(e, anthropic.APIConnectionError):
+        return True
+    if isinstance(e, anthropic.APIStatusError):
+        code = e.status_code
+        return code < 400 or code in (408, 409, 429) or code >= 500
+    return False
+
+
+def _claude_send(client, call_kwargs: dict, thinking_mode: str):
+    """요청을 한 번 보내 (응답, 실제로 쓴 사고 설정)을 돌려준다."""
+    if thinking_mode == "adaptive":
+        return _create(client, call_kwargs, thinking={"type": "adaptive"}), "adaptive"
+    # 최신 Claude 모델(claude-sonnet-5-5 등)은 사고 비활성화 시 {"type": "between_tools"}를 요구함
+    # 모델 버전 간 호환성을 보장하기 위해 between_tools -> disabled -> 생략 순서로 폴백 처리
+    try:
+        return _create(client, call_kwargs, thinking={"type": "between_tools"}), "between_tools"
+    except anthropic.BadRequestError as e:
+        if "thinking" not in str(e):
+            raise
+        log.warning("thinking={'type': 'between_tools'} 호출 실패, {'type': 'disabled'}로 재시도: %s", e)
+    try:
+        return _create(client, call_kwargs, thinking={"type": "disabled"}), "disabled"
+    except anthropic.BadRequestError as e2:
+        if "thinking" not in str(e2):
+            raise
+        log.warning("thinking={'type': 'disabled'} 호출 실패, thinking 파라미터 제외 후 재시도: %s", e2)
+    return _create(client, call_kwargs), "omitted"
+
+
+def _claude_result(response) -> dict:
+    """끝까지 온 응답에서 결과 JSON을 읽는다. 쓸 수 없는 응답이면 _ClaudeResponseError."""
+    usage = f"토큰 in={response.usage.input_tokens} out={response.usage.output_tokens}"
+    if response.stop_reason == "refusal":
+        raise _ClaudeResponseError("분류 요청이 거부되었습니다 (stop_reason=refusal)", retryable=False)
+    if response.stop_reason != "end_turn":
+        # 출력 한도(max_tokens)에서 잘렸거나 스키마에 맞지 않은 채 끝난(schema_enforcement_failed) 응답 —
+        # 본문이 JSON으로 읽히더라도 섹션이 빠져 있을 수 있어 쓰지 않는다.
+        raise _ClaudeResponseError(
+            f"분류 응답이 완결되지 않았습니다 (stop_reason={response.stop_reason}, {usage})", retryable=True)
+    text_blocks = [b.text for b in response.content if getattr(b, "type", None) == "text"]
+    if not text_blocks:
+        block_types = [getattr(b, "type", "?") for b in response.content]
+        raise _ClaudeResponseError(
+            f"분류 응답에 텍스트 블록이 없습니다 (stop_reason={response.stop_reason}, 블록 타입={block_types}, {usage})",
+            retryable=True)
+    try:
+        return json.loads(text_blocks[-1])  # 결과 JSON은 마지막 텍스트 블록에 온다
+    except json.JSONDecodeError as e:
+        raise _ClaudeResponseError(f"분류 응답 JSON 오류: {e} ({usage})", retryable=True) from e
+
+
 def _classify_claude(
     candidates: list[dict], config: dict, stats: dict | None = None, recent_titles: list[str] | None = None
 ) -> dict[str, list[dict]]:
@@ -315,12 +440,13 @@ def _classify_claude(
       classify_thinking: "off"(기본, 사고 끔) | "adaptive"(적응형 사고)
       classify_effort:   "low" | "medium" | "high" 등(output_config.effort, 미지정 시 모델 기본값)
       classify_max_tokens: 출력 한도(기본 8000; 사고를 켜면 사고 토큰도 여기에 포함됨)
-    stats를 넘기면 모델·토큰·지연·사고 설정을 채운다(모델 비교 측정용).
+      claude_classify_attempts: 보낼 횟수(기본 1 = 다시 보내지 않음). 다시 보낼 만한 실패(_claude_retryable)일 때만
+        같은 모델로 다시 보낸다(다른 모델로 바꾸지 않는다).
+      claude_classify_retry_delay: 다시 보내기 전 대기(초, 기본 15, 시도마다 2배).
+    stats를 넘기면 모델·토큰·지연·사고 설정과 보낸 횟수(attempts)를 채운다 — 실패해도 마지막 시도 기준으로 남는다.
     """
     limits = config.get("section_limits") or {}
     client = anthropic.Anthropic()
-
-    system = _system(limits)
 
     thinking_mode = str(config.get("classify_thinking") or "off").lower()
     effort = config.get("classify_effort")
@@ -332,7 +458,7 @@ def _classify_claude(
     call_kwargs = {
         "model": config.get("model", "claude-haiku-4-5"),
         "max_tokens": int(config.get("classify_max_tokens") or 8000),
-        "system": system,
+        "system": _system(limits, curation_options(config)),
         "output_config": output_config,
         "messages": [
             {
@@ -341,70 +467,37 @@ def _classify_claude(
             }
         ],
     }
+    attempts = max(1, int(config.get("claude_classify_attempts") or 1))
+    delay = float(config.get("claude_classify_retry_delay", 15))
 
-    started = time.monotonic()
-    if thinking_mode == "adaptive":
-        used_thinking = "adaptive"
-        response = _create(client, call_kwargs, thinking={"type": "adaptive"})
-    else:
-        # 최신 Claude 모델(claude-sonnet-5-5 등)은 사고 비활성화 시 {"type": "between_tools"}를 요구함
-        # 모델 버전 간 호환성을 보장하기 위해 between_tools -> disabled -> 생략 순서로 폴백 처리
+    for attempt in range(1, attempts + 1):
+        started = time.monotonic()
+        if stats is not None:
+            stats.update(provider="anthropic", model=call_kwargs["model"], effort=effort, attempts=attempt)
         try:
-            used_thinking = "between_tools"
-            response = _create(client, call_kwargs, thinking={"type": "between_tools"})
-        except anthropic.BadRequestError as e:
-            if "thinking" in str(e):
-                log.warning("thinking={'type': 'between_tools'} 호출 실패, {'type': 'disabled'}로 재시도: %s", e)
-                try:
-                    used_thinking = "disabled"
-                    response = _create(client, call_kwargs, thinking={"type": "disabled"})
-                except anthropic.BadRequestError as e2:
-                    if "thinking" in str(e2):
-                        log.warning("thinking={'type': 'disabled'} 호출 실패, thinking 파라미터 제외 후 재시도: %s", e2)
-                        used_thinking = "omitted"
-                        response = _create(client, call_kwargs)
-                    else:
-                        raise
-            else:
+            response, used_thinking = _claude_send(client, call_kwargs, thinking_mode)
+            if stats is not None:
+                usage = response.usage
+                stats.update(
+                    thinking=used_thinking,
+                    stop_reason=response.stop_reason,
+                    input_tokens=usage.input_tokens,
+                    output_tokens=usage.output_tokens,
+                    cache_read_tokens=getattr(usage, "cache_read_input_tokens", 0) or 0,
+                    latency_s=round(time.monotonic() - started, 1),
+                )
+            result = _claude_result(response)
+            break
+        except Exception as e:
+            if attempt >= attempts or not _claude_retryable(e):
                 raise
-    if stats is not None:
-        usage = response.usage
-        stats.update(
-            provider="anthropic",
-            model=call_kwargs["model"],
-            thinking=used_thinking,
-            effort=effort,
-            stop_reason=response.stop_reason,
-            input_tokens=usage.input_tokens,
-            output_tokens=usage.output_tokens,
-            cache_read_tokens=getattr(usage, "cache_read_input_tokens", 0) or 0,
-            latency_s=round(time.monotonic() - started, 1),
-        )
-
-    if response.stop_reason == "refusal":
-        raise RuntimeError("분류 요청이 거부되었습니다 (stop_reason=refusal)")
-    if response.stop_reason != "end_turn":
-        # 출력 한도(max_tokens)에서 잘렸거나 스키마에 맞지 않은 채 끝난(schema_enforcement_failed) 응답 —
-        # 본문이 JSON으로 읽히더라도 섹션이 빠져 있을 수 있어 쓰지 않는다.
-        raise RuntimeError(
-            f"분류 응답이 완결되지 않았습니다 (stop_reason={response.stop_reason}, "
-            f"토큰 in={response.usage.input_tokens} out={response.usage.output_tokens})"
-        )
-
-    text_blocks = [b.text for b in response.content if getattr(b, "type", None) == "text"]
-    if not text_blocks:
-        block_types = [getattr(b, "type", "?") for b in response.content]
-        raise RuntimeError(
-            "분류 응답에 텍스트 블록이 없습니다 "
-            f"(stop_reason={response.stop_reason}, 블록 타입={block_types}, "
-            f"토큰 in={response.usage.input_tokens} out={response.usage.output_tokens})"
-        )
-    text = text_blocks[-1]  # 결과 JSON은 마지막 텍스트 블록에 온다
-    result = json.loads(text)
+            wait = delay * (2 ** (attempt - 1))
+            log.warning("Claude 분류 일시 오류 (시도 %d/%d) — %.0f초 후 재시도: %s", attempt, attempts, wait, str(e)[:200])
+            time.sleep(wait)
 
     log.info(
-        "분류 완료 (입력 %d건, 토큰 in=%d out=%d)",
-        len(candidates), response.usage.input_tokens, response.usage.output_tokens,
+        "분류 완료 (Claude %s, 입력 %d건, 토큰 in=%d out=%d)",
+        call_kwargs["model"], len(candidates), response.usage.input_tokens, response.usage.output_tokens,
     )
 
     return _assemble(result, candidates, limits)

@@ -10,7 +10,7 @@ on:
         required: false
         default: "3"
       eval_set:
-        description: "측정 조건 묶음 (claude=현행 Neon 대 Opus 5.6·Sonnet 5.6, confirm=확인 측정 3조건, stage2=2단계 flash 대 hydrogen, full=전체 조건)"
+        description: "측정 조건 묶음 (claude=기본 설정 Neon 대 Opus 5.6·Sonnet 5.6, confirm=확인 측정 3조건, stage2=2단계 flash 대 hydrogen, full=전체 조건)"
         required: false
         default: "claude"
         type: choice

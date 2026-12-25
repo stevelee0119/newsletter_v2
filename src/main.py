@@ -4,7 +4,6 @@
     python -m src.main generate   # 수집 -> 중복제거 -> 분류 -> 조판, 파일 산출
     python -m src.main send       # 생성된 산출물을 즉시 발송
     python -m src.main run        # generate + send (로컬 테스트용)
-    python -m src.main frontpage  # 조간 1면 톱만 수집해 출력 (발송·파일 생성 없음, 시험용)
     python -m src.main paths      # 설정·발송본·산출물 위치를 JSON 한 줄로 출력 (파일 생성 없음)
 
 환경변수 NEWSLETTER_DATA_DIR을 지정하면 newsletters/·out/을 그 폴더에 두고, 그 폴더의 config.yaml(선택)에
@@ -29,15 +28,15 @@ from pathlib import Path
 
 from .classify import classify, missing_classify_key
 from .coverage import audit_pool, fill_from_fallback_media, find_uncovered
+from .curation import curation_options, trim_to_total
 from .collect import collect_all, filter_previously_sent, filter_resolved_freshness, resolve_links
 from .dedupe import dedupe, final_duplicate_check, gemini_content_dedupe
 from .dynamic import expand as expand_dynamic
 from .deliver import send_telegram
 from .expert_feeds import fetch_expert_posts, one_per_feed
-from .format_newsletter import format_newsletter, frontpage_lines
-from .frontpage import fetch_frontpages
+from .format_newsletter import format_newsletter
 from .schedules import fetch_schedules
-from .settings import load_config, read_override, resolve_paths
+from .settings import load_config, read_operating, read_override, resolve_paths
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("main")
@@ -58,7 +57,8 @@ def _archive_path(now: datetime) -> Path:
     return ARCHIVE_DIR / f"{now.strftime('%Y-%m-%d')}.md"
 
 
-# 기사 줄이 아닌 '• ' 줄: 일정·고정 링크('• 라벨 : 링크'·'• 라벨 : 확인 못 함'), 1면 톱('• 신문명 | 제목'), 안내문('• (…')
+# 기사 줄이 아닌 '• ' 줄: 일정·고정 링크('• 라벨 : 링크'·'• 라벨 : 확인 못 함'), 안내문('• (…'),
+# 그리고 조간 1면 톱('• 신문명 | 제목') — 이 섹션은 2026-12-25에 없앴지만 그 전 발송본에는 남아 있다.
 _NON_ARTICLE_LINE = re.compile(r" : (?:https?://\S+|확인 못 함)\s*$|^• [^\s|]+ \| |^• \(")
 
 
@@ -66,7 +66,7 @@ def _recent_titles(today_name: str, days: int) -> list[str]:
     """최근 days일(달력 기준, 당일 파일 제외) 발송본의 기사 제목 — 3단계 분류의 재보도 판단용(규칙 5).
 
     생성이 며칠 빠져도 더 오래된 호를 끌어오지 않도록 파일 개수가 아니라 날짜로 거른다. 제목에 ' : '나 '|'가
-    들어간 기사도 남기도록 일정·1면 톱 줄은 형식으로 가려낸다(Sourcery PR #10 지적).
+    들어간 기사도 남기도록 일정 줄과 예전 발송본의 1면 톱 줄은 형식으로 가려낸다(Sourcery PR #10 지적).
     """
     if days <= 0 or not ARCHIVE_DIR.exists():
         return []
@@ -109,6 +109,32 @@ def _write_trace(stages: list[tuple[str, list[dict]]]) -> None:
     (OUT_DIR / "trace.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
+def fallback_annotation(stats: dict) -> str | None:
+    """분류 모델이 대체됐으면 GitHub Actions 실행 페이지에 경고로 뜨는 명령 한 줄, 아니면 None.
+
+    메시지의 %·줄바꿈은 Actions 명령 규칙대로 바꿔 한 줄을 유지한다(사유에는 API 오류 본문이 그대로 들어온다).
+    """
+    origin = stats.get("fallback_from")
+    if not origin:
+        return None
+    message = f"{origin} 실패로 {stats.get('model') or '다른 모델'}로 대체 — {stats.get('fallback_reason') or '사유 미상'}"
+    message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return f"::warning title=분류 모델 대체::{message}"
+
+
+def _report_classification(stats: dict) -> None:
+    """분류에 실제로 쓴 모델을 로그에 남기고, 대체됐으면 경고로 드러낸다(조용히 다른 모델로 계속 돌지 않게)."""
+    log.info("3단계 분류 모델: %s (%s%s)", stats.get("model"), stats.get("provider"),
+             f", 보낸 횟수 {stats['attempts']}" if stats.get("attempts") else "")
+    notice = fallback_annotation(stats)
+    if notice is None:
+        return
+    log.warning("분류 모델 대체: %s 실패로 %s 사용 — %s", stats.get("fallback_from"), stats.get("model"),
+                stats.get("fallback_reason"))
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print(notice, flush=True)
+
+
 def generate(force: bool = False) -> bool:
     """뉴스레터 생성. 이미 당일분이 있고 force=False이면 스킵."""
     now = datetime.now(KST)
@@ -116,6 +142,9 @@ def generate(force: bool = False) -> bool:
     if PATHS.data_dir != PATHS.root:
         log.info("데이터 폴더: %s (설정 덮어쓰기: %s)", PATHS.data_dir,
                  ", ".join(sorted(map(str, read_override(PATHS)))) or "없음")
+    if PATHS.operating_config:
+        log.info("운영 설정 덮어쓰기: %s (%s)", PATHS.operating_config.name,
+                 ", ".join(sorted(map(str, read_operating(PATHS)))) or "없음")
     # 환경변수 FORCE_GENERATE=true이거나 매개변수 force=True이면 강제 재생성 허용
     is_forced = force or os.environ.get("FORCE_GENERATE", "").lower() in ("1", "true", "yes")
     if archive.exists() and not is_forced:
@@ -132,6 +161,7 @@ def generate(force: bool = False) -> bool:
             f"{missing}가 없습니다 — 수집을 시작하지 않고 중단합니다. 저장소 Settings → Secrets and variables → "
             "Actions에 이 이름으로 등록했는지, 불러 쓰는 경우 실행 파일의 secrets:에서 넘겼는지 확인하세요"
         )
+    curation = curation_options(config)  # 기사 엄선 설정 — 값이 잘못됐으면 여기서(수집 전에) 설정 오류로 끝난다
 
     articles = collect_all(config)
     if not articles:
@@ -178,7 +208,9 @@ def generate(force: bool = False) -> bool:
     candidates = gemini_content_dedupe(candidates, config) + expert_posts
     stages.append(("3단계 분류 탈락", candidates))
     recent = _recent_titles(archive.name, int(config.get("history_context_days", 2)))
-    sections = classify(candidates, config, recent_titles=recent)
+    classify_stats: dict = {}
+    sections = classify(candidates, config, stats=classify_stats, recent_titles=recent)
+    _report_classification(classify_stats)
 
     selected = [a for arts in sections.values() for a in arts]
     log.info("최종 선정: %d건", len(selected))
@@ -208,6 +240,7 @@ def generate(force: bool = False) -> bool:
         arts = filter_previously_sent(arts, ARCHIVE_DIR, archive.name, int(config.get("history_dedupe_days", 7)))
         return filter_resolved_freshness(arts, lookback_hours, drop_unverified=drop_unverified, now=now)
 
+    audit_added: set[int] = set()  # 이 단계가 보탠 기사 — 총량 상한에서 빼지 않는다
     try:
         placed = {id(a) for arts in sections.values() for a in arts}
         unselected = [a for a in candidates if id(a) not in placed and not a.get("marker")]
@@ -218,6 +251,7 @@ def generate(force: bool = False) -> bool:
         for key, a in found:
             if id(a) in ok:
                 sections[key].append(a)
+                audit_added.add(id(a))
     except Exception as e:  # 보강 단계 — 실패해도 기존 선정본으로 발송
         log.warning("국방·특검 주제 누락 점검 실패(건너뜀): %s", e)
 
@@ -230,15 +264,25 @@ def generate(force: bool = False) -> bool:
         fill_from_fallback_media(sections, fallback_articles, config, verify)
     except Exception as e:
         log.warning("보충 매체 추가 실패(건너뜀): %s", e)
-    sections["defense_intl_law"] = [*sections["defense_intl_law"], *one_per_feed(chosen_posts, expert_posts)]
+    posts = one_per_feed(chosen_posts, expert_posts)
+    # 기사 엄선의 총량 상한(config curation.total_limit) — 분류 모델이 스스로 맞추게 했지만 수를 정확히 못 맞추거나
+    # 뒤 단계가 기사를 보탰을 수 있어 여기서 보장한다. 전문 블로그 글은 총량에 넣되 빼지 않는다.
+    total_limit = curation["total_limit"]
+    if total_limit:
+        stages.append(("총량 상한 제외", [a for arts in sections.values() for a in arts]))
+        before = sum(len(arts) for arts in sections.values()) + len(posts)
+        removed = trim_to_total(sections, max(total_limit - len(posts), 0), protected=audit_added)
+        after = before - len(removed)
+        if removed:
+            log.info("총량 상한 %d건 초과 — %d건 제외 (%d -> %d)", total_limit, len(removed), before, after)
+            for key, a in removed:
+                log.info("총량 상한 제외 [%s] %s (%s)", key, a["title"][:50], a["source"])
+        if after > total_limit:
+            log.warning("총량 상한 %d건을 맞추지 못함 — %d건 수록(주제 누락 점검이 보탠 기사·전문 블로그 글·섹션당 1건은 "
+                        "빼지 않는다)", total_limit, after)
+    sections["defense_intl_law"] = [*sections["defense_intl_law"], *posts]
     stages.append(("수록", [a for arts in sections.values() for a in arts]))
     _write_trace(stages)
-
-    try:
-        frontpages = fetch_frontpages(config, now)
-    except Exception as e:  # 1면 섹션 실패가 뉴스레터 생성을 막지 않도록
-        log.warning("조간 1면 톱 수집 실패 — 섹션 생략: %s", e)
-        frontpages = None
 
     try:
         schedules = fetch_schedules(config, now)
@@ -246,7 +290,7 @@ def generate(force: bool = False) -> bool:
         log.warning("오늘의 주요 일정 수집 실패 — 고정 링크만 표기: %s", e)
         schedules = []
 
-    full_text = format_newsletter(sections, config, now, frontpages, schedules)
+    full_text = format_newsletter(sections, config, now, schedules)
 
     OUT_DIR.mkdir(exist_ok=True)
     ARCHIVE_DIR.mkdir(exist_ok=True)
@@ -285,9 +329,6 @@ def main() -> None:
         generate(force=force)
     elif cmd == "send":
         send()
-    elif cmd == "frontpage":
-        fp = fetch_frontpages(_load_config(), datetime.now(KST))
-        print("\n".join(frontpage_lines(fp)) or "(frontpage 비활성화)")
     elif cmd == "paths":
         print(json.dumps({
             "data_dir": str(PATHS.data_dir),
@@ -296,6 +337,8 @@ def main() -> None:
             "override_keys": sorted(map(str, read_override(PATHS))),
             "archive_dir": str(PATHS.archive_dir),
             "out_dir": str(PATHS.out_dir),
+            "operating_config": str(PATHS.operating_config) if PATHS.operating_config else None,
+            "operating_keys": sorted(map(str, read_operating(PATHS))),
         }, ensure_ascii=False))
     elif cmd == "run":
         if generate(force=force):

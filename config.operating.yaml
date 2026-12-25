@@ -1,0 +1,38 @@
+# 이 저장소의 매일 발송(.github/workflows/newsletter.yml)에만 적용하는 운영 설정.
+#
+# newsletter.yml이 환경변수 NEWSLETTER_CONFIG_OVERRIDE로 이 파일을 가리킨다. 여기 적은 최상위 키만
+# 기본 설정(config.yaml) 위에 통째로 덮어쓴다(src/settings.py). 불러 쓰는 실행(run.yml)·측정(model-eval.yml)·
+# 로컬 실행·시험은 이 파일을 쓰지 않으므로 기본 설정(Gemini 4 Neon) 그대로다.
+#
+# 3단계 분류를 Claude Opus 5.6으로 (2026-12-25 사용자 결정).
+# 근거: 3차 실측(run 51778801089, PRD "모델 비교 실측")에서 Opus 5.6(effort high)이 현행 Neon보다 판정 오류가 적었다.
+# 아래 다섯 값은 그 측정 조건(scripts/eval_models.py의 O56-high)과 같아야 한다 — tests/test_operating_config.py가 묶는다.
+classify_provider: "anthropic"
+model: "claude-opus-5-6"
+classify_thinking: "adaptive"
+classify_effort: "high"
+classify_max_tokens: 64000
+
+# Claude가 실패하면 같은 모델로 한 번 더 보내고(일시 오류일 때만), 그래도 실패하면 기본 설정의
+# Gemini 4 Neon(gemini_classify_*)으로 대체해 발송이 막히지 않게 한다. 대체되면 실행 페이지에
+# "분류 모델 대체" 경고가 뜬다 — 그날은 Gemini 비용이 나간다.
+classify_fallback: true
+claude_classify_attempts: 2
+
+# 분류 모델만 Neon으로 되돌리려면 위 분류 키 7개(classify_provider ~ claude_classify_attempts)만 지운다.
+# newsletter.yml의 NEWSLETTER_CONFIG_OVERRIDE 줄을 지우면 이 파일 전체가 적용되지 않는다 — 아래 기사 엄선·주제 누락 점검
+# 값까지 함께 기본값으로 돌아간다(이 파일을 지울 때도 그 줄을 함께 지운다).
+
+# 기사 엄선(2026-12-25 사용자 결정) — 각 분야의 주요 뉴스·관심 뉴스만 싣고 뉴스 섹션 총량을 60건 이하로 둔다.
+# 섹션별 수는 정하지 않는다: 분류 모델이 엄선 기준과 총량을 받아 스스로 고르고, 모든 단계가 끝난 뒤에도 60건을
+# 넘으면 각 섹션의 순위가 낮은 기사부터 섹션 크기에 비례해 뺀다. 끄려면 enabled: false(이전처럼 통과한 기사를 모두 싣는다).
+curation:
+  enabled: true
+  total_limit: 60
+
+# 주제 누락 점검이 보태는 기사 수를 20 → 5로 줄인다(엄선과 같은 결정). 최상위 키는 통째로 덮어쓰이므로
+# enabled·max_pool도 기본 설정과 같은 값으로 함께 적는다(tests/test_operating_config.py가 확인).
+coverage_audit:
+  enabled: true
+  max_pool: 2000
+  max_additions: 5

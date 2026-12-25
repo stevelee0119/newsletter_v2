@@ -1,6 +1,7 @@
 # 국방·법무 뉴스레터 설정
 
-# Claude 모델 (비용/품질에 따라 변경 가능: claude-haiku-4-5 등)
+# Claude 모델 — classify_provider가 anthropic일 때(또는 Gemini 분류가 Claude로 대체될 때)만 쓰인다.
+# 이 저장소의 매일 발송은 config.operating.yaml이 이 값을 claude-opus-5-6으로 덮어쓴다(2026-12-25).
 # 2026-08-02: claude-sonnet-5 전환 직후 thinking이 기본 활성화된 상태로
 # max_tokens=8000을 다 써버려 StopIteration으로 실패한 적 있음(classify.py
 # 진단 로그 보강 완료). classify.py에서 thinking을 명시적으로 비활성화
@@ -8,10 +9,12 @@
 # 실측 토큰 기준 월 예상 비용 ~$4, haiku 대비 중복/분류 판단 품질이 더 좋음.
 model: "claude-sonnet-5-5"
 
-# 3단계(섹션 분류·요약) 공급자 — 2026-12-12 실측 결과 Gemini 4 Neon(사고 수준 MEDIUM)으로 전환.
+# 3단계(섹션 분류) 공급자 — 기본값은 Gemini 4 Neon(사고 수준 MEDIUM, 2026-12-12 실측으로 전환).
+# 불러 쓰는 실행(run.yml)은 이 기본값으로 돈다. 이 저장소의 매일 발송만 config.operating.yaml로
+# Claude Opus 5.6을 쓴다(실패 시 아래 Gemini 설정으로 대체).
 # 대체 경로 없음(classify_fallback: false): Neon이 재시도(gemini_classify_attempts)까지 실패하면
-# 워크플로가 실패로 끝나 GitHub 알림으로 드러난다. 위 model(Claude)은 classify_provider를
-# anthropic으로 되돌릴 때만 쓰인다.
+# 워크플로가 실패로 끝나 GitHub 알림으로 드러난다. classify_provider를 anthropic으로 두고
+# classify_fallback: true로 하면 Claude 실패 시 이 Gemini 설정으로 대체한다.
 classify_provider: "gemini"
 gemini_classify_model: "gemini-4-neon"
 gemini_classify_thinking_level: "MEDIUM"
@@ -266,6 +269,15 @@ dedupe_distinctive_max_df: 0
 # 기준): 특검 5, 국방 일반 6, 북한·한미 4, 방산 4, 국제 4, 국회·정부 4, 법조 일반 4, 사법 5, 수사 8, 평석 3, 판결 3.
 section_limits: {}
 
+# 기사 엄선(선택 기능, 기본 꺼짐 — 2026-12-25). enabled: true면 ① 분류 지시문이 "통과한 기사는 모두 싣는다" 대신
+# 각 분야의 주요 뉴스·관심 뉴스만 고르고 같은 쟁점은 핵심 진전 1~2건만 남기게 하며 ② 주제 누락 점검이 꼭 알아야 할
+# 주요 주제만 보태고 ③ 모든 단계가 끝난 뒤 특검~판결 섹션의 총 기사 수(전문 블로그 글 포함)가 total_limit을 넘으면
+# 각 섹션의 순위가 낮은 기사부터 섹션 크기에 비례해 뺀다(주제 누락 점검이 보탠 기사·전문 블로그 글·섹션당 1건은 남김).
+# total_limit: 켜고 적지 않으면 60, 0이면 총량 상한 없이 ①②만 적용. 섹션별 상한(section_limits)과 함께 쓸 수 있다.
+curation:
+  enabled: false
+  total_limit: 60
+
 # 섹션 정원이 없어도 같은 사건은 1건만 — 분류 뒤 선정 기사만 Gemini(gemini_model)로 다시 보여 섹션을 달리한
 # 같은 사건 기사를 뺀다(2026-12-19 사용자 지시). 키가 없거나 실패하면 건너뜀. false면 끔.
 final_duplicate_check: true
@@ -513,26 +525,6 @@ schedules:
     query: '"오늘의 인사"'
     title: '^\[?\s*오늘의 인사'
     sources: [경향신문, 이데일리]
-
-# 조간 1면 톱 섹션(뉴스레터 말미 7️⃣) — 네이버 뉴스 '신문보기'의 오늘자 A1면 첫 기사 제목.
-# oid는 네이버 언론사 코드. 목록 순서가 뉴스레터 표기 순서. 못 찾은 신문은 "확인 못 함"으로 표기.
-# 일요일은 수집하지 않고 "조간 미발행"으로 표기. 요청 타임아웃(초)·1회 재시도, 10개 동시 수집.
-# total_deadline_seconds: 1면 수집 전체 실제 경과 시간 기한(초). 넘긴 신문은 "확인 못 함". 기본 timeout_seconds×4+5.
-frontpage:
-  enabled: true
-  timeout_seconds: 10
-  total_deadline_seconds: 45
-  papers:
-    - {name: 조선일보, oid: "023"}
-    - {name: 중앙일보, oid: "025"}
-    - {name: 동아일보, oid: "020"}
-    - {name: 매일경제, oid: "009"}
-    - {name: 한국경제, oid: "015"}
-    - {name: 국민일보, oid: "005"}
-    - {name: 한겨레, oid: "028"}
-    - {name: 서울신문, oid: "081"}
-    - {name: 경향신문, oid: "032"}
-    - {name: 세계일보, oid: "022"}
 
 # 뉴스레터 말미 고정 링크
 fixed_links:
