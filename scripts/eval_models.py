@@ -1,10 +1,11 @@
 """AI 모델 비교 실측(발송 없음).
 
-같은 날 수집한 후보 목록 하나로 2단계(Gemini 중복·과거 기사 필터)와 3단계(Claude 분류·요약)를
+같은 날 수집한 후보 목록 하나로 2단계(Gemini 중복·과거 기사 필터)와 3단계(분류·요약, Gemini·Claude)를
 조건별로 실행하고, 상위 모델(심사 모델)이 결과를 모델명 없이 채점한다. 발송·커밋을 하지 않으며
 산출물은 out/eval/ 에만 쓴다.
 
-    python -m scripts.eval_models            # 전체 실행
+    python -m scripts.eval_models            # 전체 조건
+    EVAL_SET=claude python -m scripts.eval_models   # 현행 Neon 대 Opus 5.6·Sonnet 5.6 (묶음: claude/confirm/stage2)
     EVAL_REPEATS=1 python -m scripts.eval_models
 
 필요 환경변수: ANTHROPIC_API_KEY, GEMINI_API_KEY
