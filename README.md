@@ -197,3 +197,13 @@ python -m src.main run
 ## 라이선스
 
 이 저장소의 코드는 [Apache License 2.0](LICENSE)으로 배포합니다. `newsletters/`에 실린 기사 제목과 링크는 각 언론사의 저작물이며 이 라이선스의 대상이 아닙니다.
+
+---
+
+## 관련 프로젝트
+
+같은 분야(국방·법무 실무 자동화)의 공개 도구입니다.
+
+- [ACASia_LAW](https://github.com/stevelee0119/ACASia_LAW) — AI가 지어낸 판례·법령 인용과 문서 내 모순을 검증하는 법률 서면 검증 도구
+- [Collecting_resources](https://github.com/stevelee0119/Collecting_resources) — 공공·학술 공개자료를 매일 수집·요약하는 리서치 자동화
+- [translatepdf_v2](https://github.com/stevelee0119/translatepdf_v2) — 영문 PDF를 한글(hwpx)·Word로 변환·번역하는 데스크톱 앱
