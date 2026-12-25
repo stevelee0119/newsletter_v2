@@ -34,7 +34,7 @@
 | 실행 환경 | GitHub Actions (무료, 전원 불필요) |
 | 발송 채널 | 텔레그램 봇 (유일 채널, 2026-12-12 단일화) |
 | 분류·최종 중복판단 | Gemini API `gemini-4-neon`, 사고 수준 `MEDIUM`(2026-12-12 실측 후 Claude Sonnet에서 전환). 실패 시 같은 모델로 재시도만 하고 다른 모델로 대체하지 않음 |
-| 콘텐츠 기반 중복·과거 기사 판단 | Gemini API (`gemini-4-hydrogen`, 2026-12-12 flash에서 전환. `GEMINI_API_KEY` 미설정 시 이 단계만 건너뜀) |
+| 콘텐츠 기반 중복·과거 기사 판단 | Gemini API (`gemini-4-hydrogen`, 2026-12-12 flash에서 전환. `GEMINI_API_KEY` 미설정 시 이 단계만 건너뜀 — 다만 기본 설정에서는 분류도 같은 키가 필요해 수집 전에 중단된다, §4 "필수 키 조기 확인") |
 | 뉴스 소스 | 구글 뉴스 RSS (한국판, API 키 불필요) |
 | 기사 시효 | 발송 시각 기준 **24시간 이내 작성** 기사만 포함, 원문 페이지 실제 발행 시각으로 재검증(분류 전·최종 2회), 최종 단계에서 발행일 확인 불가 기사는 제외(fail-closed), 최근 7일 발송본에 실린 URL은 재수록 금지 |
 | 아카이브 | 저장소 `newsletters/YYYY-MM-DD.md` 커밋 |
@@ -237,7 +237,7 @@ GitHub Actions (cron 06:20 KST 1회)
 | 생성·커밋·발송 단계(복합 액션, `run.yml`·`selftest.yml`이 사용) | `.github/actions/newsletter/action.yml` |
 | PR 점검(단위 시험·배치 점검, 키 없음) | `.github/workflows/selftest.yml` |
 | 버전 릴리스(수동 실행만) | `.github/workflows/release.yml`, `scripts/release_info.py`, `CHANGELOG.md` |
-| 시험(`python -m pytest tests`) | `tests/test_recall.py`(누락 재발 방지), `tests/test_settings.py`, `tests/test_main_paths.py`, `tests/test_release_info.py` |
+| 시험(`python -m pytest tests`) | `tests/test_recall.py`(누락 재발 방지), `tests/test_settings.py`, `tests/test_main_paths.py`, `tests/test_required_keys.py`, `tests/test_release_info.py`, `tests/test_contract.py`(`run.yml`의 secrets·inputs 이름과 기본값, 코드가 읽는 설정 키) |
 | 모델 비교 실측 | `scripts/eval_models.py`, `.github/workflows/model-eval.yml` |
 
 ### 버전 호출·데이터 폴더·릴리스 (2026-12-25)
@@ -278,6 +278,7 @@ GitHub Actions (cron 06:20 KST 1회)
 - 덮어쓰기 규칙: **최상위 키 단위로 통째로 바꾼다**(깊은 병합 없음). 중첩 항목 일부만 바꾸려면 그 최상위 키 전체를 적는다.
 - 덮어쓰기 파일이 비었거나 주석뿐이면 덮어쓰기가 없는 것과 같다. 최상위가 `키: 값` 형식이 아니거나 YAML 문법이 틀리면 파일 이름이 든 오류로 끝낸다.
 - 값 없이 키만 적은 항목(`keywords:`)은 무시하고 기본값을 유지하며 경고를 남긴다. 프로그램이 모르는 최상위 키는 경고를 남기고 그대로 적용한다(오타 발견용). 기본 `config.yaml`에는 없지만 코드가 읽는 선택 키(`classify_effort`·`classify_max_tokens`·`classify_thinking`·`gemini_classify_retry_delay`·`gemini_content_filter`)는 경고 대상이 아니다.
+- **필수 키 조기 확인**(`classify.missing_classify_key`, `main.generate`): 설정을 읽은 직후, 수집을 시작하기 전에 분류에 꼭 필요한 키를 확인한다. `classify_provider: gemini`이고 `classify_fallback: false`인데(기본 설정) `GEMINI_API_KEY`가 없으면 `GEMINI_API_KEY가 없습니다 — 수집을 시작하지 않고 중단합니다`로 끝낸다 — 이전에는 수 분간 수집한 뒤 분류 단계에서 같은 원인으로 실패했다. Claude로 분류하거나 Claude로 대체할 수 있는 설정은 미리 판단하지 않는다. `run.yml`의 `required: true`는 secret을 넘겼는지만 보고 값이 있는지는 보지 않으므로 이 확인이 필요하다.
 - `python -m src.main paths`: 설정·발송본·산출물 위치와 덮어쓴 키를 JSON 한 줄로 출력한다(키: `data_dir`·`default_config`·`override_config`·`override_keys`·`archive_dir`·`out_dir`). 파일을 만들지 않고 네트워크를 쓰지 않는다. 데이터 폴더를 지정했을 때 `generate`는 시작할 때 `데이터 폴더: … (설정 덮어쓰기: …)`를 로그에 남긴다.
 
 **PR 점검 — `selftest.yml`**: `pull_request`(코드·시험·워크플로 경로가 바뀐 경우)와 수동 실행. `permissions: contents: read`. 두 작업: `unit`(`pip install -r requirements.txt "pytest>=8,<10"` → `python -m pytest tests`), `layout`(프로그램을 `program/`에 내려받고 `data/config.yaml`에 `lookback_hours: 12`만 둔 뒤 복합 액션을 `mode: check`로 실행해 위치·덮어쓴 키가 맞는지, 데이터 폴더와 프로그램 폴더에 파일이 생기지 않는지 확인). 키를 쓰지 않고 커밋·발송도 없다. `run.yml` 전체 경로(생성·데이터만 커밋·발송)는 시작용 저장소에서 수동 실행으로만 확인한다 — 이 저장소에서 키와 함께 끝까지 돌리면 운영 발송본을 덮어쓰고 운영 채팅으로 다시 발송하기 때문이다.
@@ -286,7 +287,7 @@ GitHub Actions (cron 06:20 KST 1회)
 
 - 태그 `vX.Y.Z`, 이동 태그 `v1`(최신 v1.x.y를 가리킴). 받는 사람의 기본 호출은 `@v1`, 고정하려면 `@v1.2.0`이나 커밋 SHA.
 - **v1 동안 깨지 않는 범위**: 호출 경로(`.github/workflows/run.yml`), secrets·inputs의 이름과 의미, 데이터 폴더 구조, 덮어쓰기 규칙. 깨는 변경은 `v2`로 낸다. **약속하지 않는 범위**: 편집 기준(키워드·매체 목록·분류 프롬프트·모델) — v1 안에서 계속 바뀐다. 설정 키의 이름·형식을 바꿔 받는 사람의 덮어쓰기를 고쳐야 하는 변경은 `CHANGELOG.md`에 "설정 변경 필요"로 표시한다.
-- `release.yml`은 `workflow_dispatch`만(입력 `version`: `1.0.0`, 시험판 `1.0.0-rc.1`, 앞의 `v`는 있어도 됨). 순서: 기본 브랜치인지 확인 → `python -m pytest tests` → `scripts/release_info.py`로 버전 형식(`X.Y.Z` 또는 `X.Y.Z-rc.N`)과 `CHANGELOG.md`의 `## vX.Y.Z` 항목 확인(시험판은 정식 버전의 항목을 본문으로 씀) → 같은 태그가 있으면 실패(덮어쓰지 않음) → `gh release create`로 태그·GitHub Release 생성(본문은 CHANGELOG 항목, 시험판은 `--prerelease`) → 정식 릴리스일 때만 `v1`을 옮김.
+- `release.yml`은 `workflow_dispatch`만(입력 `version`: `1.0.0`, 시험판 `1.0.0-rc.1`, 앞의 `v`는 있어도 됨). 순서: 기본 브랜치인지 확인 → `python -m pytest tests` → `scripts/release_info.py`로 버전 형식(`X.Y.Z` 또는 `X.Y.Z-rc.N`)과 `CHANGELOG.md`의 `## vX.Y.Z` 항목 확인(시험판은 정식 버전의 항목을 본문으로 쓰고, 첫 줄에 시험판이며 `@v1`이 아니라 그 태그로 불러야 한다는 안내를 붙임) → 같은 태그가 있으면 실패(덮어쓰지 않음) → `gh release create`로 태그·GitHub Release 생성(본문은 CHANGELOG 항목, 시험판은 `--prerelease`) → 정식 릴리스일 때만 `v1`을 옮김.
 - 공개 릴리스는 시험판을 포함해 사용자가 지시했을 때만 실행한다. 이 구조는 저장소가 공개로 남는 것을 전제한다.
 
 ### 주요 Python 의존성 (`requirements.txt`)
@@ -392,7 +393,7 @@ GitHub Actions (cron 06:20 KST 1회)
 | **의존성 상한 의도적 상향(2026-12-07)** | 상한 정책에 따라 막혀 있던 메이저 업데이트를 재검증 후 반영: `anthropic>=2.17,<3`, `google-genai>=3.7,<4`, `selectolax>=1.0.2,<2`, `googlenewsdecoder>=0.2.2,<0.3`(0.2.2부터 `selectolax` 1.x와 함께 import·디코딩 정상 — 실제 구글 뉴스 RSS 링크 3건 복원 실측). 워크플로 액션은 `actions/checkout@v7`·`actions/setup-python@v7`. 검증 범위: 새 버전 설치·전 모듈 import·SDK 호출 인자(`output_config`·`thinking`·`response_json_schema`) 수용 여부·링크 복원. **Claude·Gemini 실제 호출은 API 키가 없는 환경이라 미검증** — 병합 후 첫 `workflow_dispatch` 실행 로그로 확인할 것 |
 | **조간 1면 톱의 정확도·출처 의존(2026-12-14)** | 네이버 신문보기 A1면 목록의 첫 기사를 톱으로 간주하므로, 언론사가 넘긴 목록 순서가 실제 지면 배치와 다르면 톱이 아닌 1면 기사가 실릴 수 있음(매일경제는 자사 사이트 목록과 첫 기사가 자주 다름 — 대조 결과 §3.5.1). 네이버가 페이지 구조를 바꾸면 두 파서 모두 실패해 "확인 못 함"으로 표기되며 뉴스레터 생성은 계속됨 — 로그 `1면 톱 수집: N/10`으로 확인. 휴간일(신정·설·추석 연휴 등)은 지면 목록이 없어 전체 "확인 못 함" 한 줄로 표기 |
 | 사설 저장소일 경우 | Actions 무료 2,000분/월 한도 내 운영 가능하나 대기시간 포함 시 빠듯 → **공개 저장소 권장** |
-| **버전 호출 릴리스에 따르는 위험(2026-12-25)** | (1) **동시 장애** — 결함 있는 버전에 `v1`을 옮기면 `@v1`을 따라오는 사람 전원이 같은 날 영향을 받는다. PR 점검·시험판·버전 고정으로 줄일 뿐 없애지 못한다. (2) **공급망** — `v1`은 움직이는 태그라, 운영자 계정이 탈취되면 받는 사람의 키를 받는 코드가 바뀔 수 있다. 받는 사람 안내에 고정 방법(`@v1.0.0`·커밋 SHA)을 적었고, 태그 보호는 운영자가 저장소 설정에서 정한다. (3) **유지 기대** — Apache-2.0 제7조로 보증 의무는 없지만, 릴리스하면 외부 변화에 맞춰 고쳐 줄 것이라는 사실상의 기대가 생긴다. (4) **secret 추가** — 다른 계정에서 부를 때는 secret을 하나씩 넘겨야 해서, 새 선택 연동을 추가하면 받는 사람이 실행 파일에 한 줄을 더해야 쓸 수 있다(더하지 않으면 그 단계만 건너뜀). (5) **두 벌의 실행 단계** — `newsletter.yml`과 복합 액션이 같은 단계를 따로 갖고 있어 한쪽만 고치면 어긋난다(`CLAUDE.md` 릴리스 규칙으로 완화, 나중에 `newsletter.yml`이 `run.yml`을 부르게 합치는 것은 별도 결정). (6) **공개 유지** — 릴리스 뒤 저장소를 비공개로 바꾸면 받는 사람 전원이 중단된다. (7) **약관·저작권** — 여러 사람이 각자 돌리면 수집 부하와 노출이 사람 수만큼 는다. 구글 뉴스 비공식 호출, 네이버 페이지 수집, 기사 본문의 AI 분석은 약관 조문과 판례를 갖춰 따로 검토할 사안이며 여기서는 결론을 내지 않았다(미검토) |
+| **버전 호출 릴리스에 따르는 위험(2026-12-25)** | (1) **동시 장애** — 결함 있는 버전에 `v1`을 옮기면 `@v1`을 따라오는 사람 전원이 같은 날 영향을 받는다. PR 점검·시험판·버전 고정으로 줄일 뿐 없애지 못한다. (2) **공급망** — `v1`은 움직이는 태그라, 운영자 계정이 탈취되면 받는 사람의 키를 받는 코드가 바뀔 수 있다. 받는 사람 안내에 고정 방법(`@v1.0.0`·커밋 SHA)을 적었고, 태그 보호는 운영자가 저장소 설정에서 정한다. 고정은 이 저장소의 코드만 고정한다 — 파이썬 의존성은 `requirements.txt`의 버전 범위 안에서 실행할 때마다 새로 설치하고(잠금 파일 없음) GitHub 공식 액션은 메이저 태그(`@v7`)로 받으므로, 범위 안의 의존성 새 버전이 오염되면 고정한 사람의 키도 그 코드에 노출된다. (3) **유지 기대** — Apache-2.0 제7조로 보증 의무는 없지만, 릴리스하면 외부 변화에 맞춰 고쳐 줄 것이라는 사실상의 기대가 생긴다. (4) **secret 추가** — 다른 계정에서 부를 때는 secret을 하나씩 넘겨야 해서, 새 선택 연동을 추가하면 받는 사람이 실행 파일에 한 줄을 더해야 쓸 수 있다(더하지 않으면 그 단계만 건너뜀). (5) **두 벌의 실행 단계** — `newsletter.yml`과 복합 액션이 같은 단계를 따로 갖고 있어 한쪽만 고치면 어긋난다(`CLAUDE.md` 릴리스 규칙으로 완화, 나중에 `newsletter.yml`이 `run.yml`을 부르게 합치는 것은 별도 결정). (6) **공개 유지** — 릴리스 뒤 저장소를 비공개로 바꾸면 받는 사람 전원이 중단된다. (7) **약관·저작권** — 여러 사람이 각자 돌리면 수집 부하와 노출이 사람 수만큼 는다. 구글 뉴스 비공식 호출, 네이버 페이지 수집, 기사 본문의 AI 분석은 약관 조문과 판례를 갖춰 따로 검토할 사안이며 여기서는 결론을 내지 않았다(미검토) |
 | RSS `pubDate` 누락/부정확 | 발행일 확인 불가 기사는 수집 단계에서 엄격 배제. `pubDate`가 부정확한 경우는 §3.6 신선도 이중 검증으로 보완 |
 | **Google `pubDate` 재색인 오염 + 발행일 추출 실패의 fail-open(2026-12-18 발견)** | JTBC `/video/` 페이지는 `article:published_time` 없이 `uploadDate`(JSON-LD, 230KB 지점)만 있어 150KB 탐색 상한·패턴 누락으로 `page_published=None` → URL에도 날짜 없음 → "둘 다 없으면 통과" 규칙으로 5월 기사가 발송됨. **대응**: §3.2 패턴 확장·탐색 상한 1MB, §3.6 분류 전 재검증·최종 fail-closed·기발송 URL 차단. 발행일 표기가 전혀 없는 소규모 매체 기사는 정상 기사라도 분류 전에 제외(의도된 동작, `freshness_drop_unverified: false`로 이전 동작 복귀 가능). 잔여 위험:, 1차 중복 제거 클러스터 대표가 과거 기사로 빠지면 같은 클러스터의 최신 기사도 함께 빠짐 |
 | **URL에 발행일이 없는 언론사(네이버 등)** | 이전 버전은 URL 임베디드 날짜에만 의존해 이 경우 신선도 재검증이 무력화됐음 → 원문 페이지 메타태그 기반 실제 발행 시각(`page_published`)을 최우선 신호로 추가해 해결 |
@@ -426,7 +427,7 @@ GitHub Actions (cron 06:20 KST 1회)
 
 ## 8. 문서 동기화 원칙
 
-프로그램(코드·설정·워크플로)이 바뀌면 아래 세 문서 중 영향받는 부분을 함께 갱신한다 — 순서는 상관없지만 같은 커밋/작업 단위에서 처리한다.
+프로그램(코드·설정·워크플로)이 바뀌면 아래 문서 중 영향받는 부분을 함께 갱신한다 — 순서는 상관없지만 같은 커밋/작업 단위에서 처리한다.
 
 | 문서 | 갱신 대상 |
 |---|---|
@@ -435,4 +436,4 @@ GitHub Actions (cron 06:20 KST 1회)
 | `SETUP.md` | 새 Secret·새 외부 서비스 연동·설정 절차·트러블슈팅이 추가/변경됐을 때 |
 | `CHANGELOG.md` | 이 프로그램을 불러 쓰는 사람에게 보이는 변경이 있을 때(다음 버전 항목에 적는다) |
 
-기준: **"이 변경으로 인해 세 문서 중 하나라도 사실과 달라졌는가?"** — 그렇다면 같은 작업에서 함께 고친다.
+기준: **"이 변경으로 인해 위 문서 중 하나라도 사실과 달라졌는가?"** — 그렇다면 같은 작업에서 함께 고친다.

@@ -27,7 +27,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .classify import classify
+from .classify import classify, missing_classify_key
 from .coverage import audit_pool, fill_from_fallback_media, find_uncovered
 from .collect import collect_all, filter_previously_sent, filter_resolved_freshness, resolve_links
 from .dedupe import dedupe, final_duplicate_check, gemini_content_dedupe
@@ -125,6 +125,13 @@ def generate(force: bool = False) -> bool:
         log.info("당일 뉴스레터가 이미 존재하지만 강제 옵션으로 재생성합니다 (%s)", archive.name)
 
     config = _load_config()
+    # 분류에 꼭 필요한 키가 없으면 수 분 걸리는 수집을 시작하기 전에 멈춘다(어차피 분류에서 실패한다)
+    missing = missing_classify_key(config)
+    if missing:
+        raise RuntimeError(
+            f"{missing}가 없습니다 — 수집을 시작하지 않고 중단합니다. 저장소 Settings → Secrets and variables → "
+            "Actions에 이 이름으로 등록했는지, 불러 쓰는 경우 실행 파일의 secrets:에서 넘겼는지 확인하세요"
+        )
 
     articles = collect_all(config)
     if not articles:

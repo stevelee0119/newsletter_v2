@@ -4,7 +4,8 @@
 
 버전은 1.0.0 또는 시험판 1.0.0-rc.1 형식(앞의 v는 있어도 된다). 해당 버전의 CHANGELOG 항목을
 본문 파일에 쓰고, 표준 출력에 tag=…, major_tag=…, prerelease=true|false 세 줄을 낸다($GITHUB_OUTPUT용).
-시험판은 정식 버전(1.0.0)의 항목을 본문으로 쓴다. 형식이 틀리거나 항목이 없으면 종료 코드 1.
+시험판은 정식 버전(1.0.0)의 항목을 본문으로 쓰고, 첫 줄에 시험판임과 부를 이름(@v1.0.0-rc.1)을 적는다.
+형식이 틀리거나 항목이 없으면 종료 코드 1.
 """
 
 from __future__ import annotations
@@ -70,6 +71,10 @@ def main(argv: list[str]) -> int:
     except (ValueError, LookupError, OSError) as e:
         print(f"release_info: {e}", file=sys.stderr)
         return 1
+    if info.prerelease:
+        # 시험판은 이동 태그를 옮기지 않으므로, 본문의 '@v1' 안내가 아직 이 버전을 가리키지 않는다
+        section = (f"> 시험판입니다. `@{info.major_tag}`은 이 버전을 가리키지 않으므로 `@{info.tag}`로 불러야 합니다."
+                   f"\n\n{section}")
     Path(notes).write_text(section + "\n", encoding="utf-8")
     print(f"tag={info.tag}")
     print(f"major_tag={info.major_tag}")

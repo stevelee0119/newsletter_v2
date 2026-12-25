@@ -206,6 +206,21 @@ def classify(
     return _classify_claude(candidates, config, stats, recent_titles)
 
 
+def missing_classify_key(config: dict, env=None) -> str | None:
+    """분류가 반드시 실패할 만큼 빠진 키의 이름. 그런 키가 없으면 None.
+
+    수 분 걸리는 수집을 시작하기 전에 확인하는 용도다(main.generate). 확실한 경우만 본다:
+    classify_provider가 gemini이고 classify_fallback이 false인데 GEMINI_API_KEY가 없으면 _classify_gemini가
+    예외를 내고 대체 경로도 없다. Claude로 분류하거나 Claude로 대체할 수 있는 설정은 미리 판단하지 않는다.
+    """
+    env = os.environ if env is None else env
+    if str(config.get("classify_provider") or "anthropic").lower() != "gemini":
+        return None
+    if config.get("classify_fallback", True) is not False:
+        return None
+    return None if env.get("GEMINI_API_KEY") else "GEMINI_API_KEY"
+
+
 def _gemini_retryable(e: Exception) -> bool:
     """재시도 여부. HTTP 상태가 있는 오류는 429·5xx만 재시도하고(인증·요청 형식 4xx는 즉시 실패),
     상태가 없는 오류(네트워크·전송 오류, 차단·빈 응답, JSON·형식 이상)는 모두 재시도한다."""

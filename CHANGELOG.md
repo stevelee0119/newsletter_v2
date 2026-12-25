@@ -23,6 +23,6 @@
 - 다른 저장소에서 `uses: stevelee0119/newsletter_v2/.github/workflows/run.yml@v1` 한 줄로 이 프로그램을 불러 돌릴 수 있습니다. 실행할 때마다 지정한 버전의 프로그램을 내려받아 생성·커밋·발송합니다. `@v1.0.0`이나 커밋 SHA로 고정할 수도 있습니다.
 - 발송본은 부르는 저장소의 `newsletters/`에 쌓입니다. 프로그램 코드와 중간 산출물은 부르는 저장소에 커밋하지 않습니다.
 - 부르는 저장소 최상위에 `config.yaml`을 두면 거기 적은 최상위 키만 기본 설정 위에 덮어씁니다. 파일이 없으면 기본 설정 그대로 돕니다. 중첩된 항목 일부만 바꾸려면 그 최상위 키 전체를 적어야 합니다.
-- secrets: `GEMINI_API_KEY`는 필수입니다. `TELEGRAM_BOT_TOKEN`·`TELEGRAM_CHAT_ID`(텔레그램 발송), `NAVER_CLIENT_ID`·`NAVER_CLIENT_SECRET`(네이버 검색), `ANTHROPIC_API_KEY`(분류를 Claude로 돌릴 때)는 선택이며, 없으면 그 단계만 건너뜁니다.
+- secrets: `GEMINI_API_KEY`는 필수입니다(없으면 수집을 시작하기 전에 오류로 끝납니다). `TELEGRAM_BOT_TOKEN`·`TELEGRAM_CHAT_ID`(텔레그램 발송), `NAVER_CLIENT_ID`·`NAVER_CLIENT_SECRET`(네이버 검색), `ANTHROPIC_API_KEY`(분류를 Claude로 돌릴 때)는 선택이며, 없으면 그 단계만 건너뜁니다.
 - inputs: `force`(기본 `true`)는 수동 실행일 때 당일분이 있어도 다시 생성합니다. 예약 실행에는 적용되지 않습니다. `resend`(기본 `false`)는 수동 실행에서 `force=false`와 함께 켜면 당일 발송본을 텔레그램으로 다시 보냅니다.
 - 프로그램을 직접 내려받아 돌리는 경우: 환경변수 `NEWSLETTER_DATA_DIR`로 설정·발송본·산출물 위치를 지정할 수 있습니다. 지정하지 않으면 이전과 같이 프로그램 폴더를 씁니다.
