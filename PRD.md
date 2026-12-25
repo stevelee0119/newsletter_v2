@@ -420,7 +420,7 @@ GitHub Actions (cron 06:20 KST 1회)
 | M7 | sonnet-5 전환(thinking 비활성화) + daily_summary | v2.0 포함 |
 | M8 | 3단계 필터링(로컬 특이단어 신호 + Gemini 콘텐츠 필터 + Claude 최종 안전망) + 신선도 이중 검증(페이지 메타태그) | v2.0 포함 |
 | M9 | 3단계 분류 Gemini 4 Neon(MEDIUM) 전환(대체 경로 없음, 같은 모델 재시도) + 발송 채널 텔레그램 단일화 — 2026-12-12 모델 비교 실측 근거 | v3.0 |
-| M10 | 버전 호출 릴리스 — 데이터 폴더 분리(`NEWSLETTER_DATA_DIR`·설정 덮어쓰기), 호출 진입점 `run.yml`, PR 점검 `selftest.yml`, 수동 릴리스 `release.yml`·`CHANGELOG.md`(2026-12-25, PR #21 병합). 같은 날 시험판 `v1.0.0-rc.1`을 릴리스하고 시작용 저장소 `newsletter_v2-starter`를 만들었다. `v1.0.0` 정식 릴리스는 사용자 지시 후 진행. 실측한 범위와 하지 않은 범위는 §6 위험 (8) | 시험판 릴리스(정식 릴리스 전) |
+| M10 | 버전 호출 릴리스 — 데이터 폴더 분리(`NEWSLETTER_DATA_DIR`·설정 덮어쓰기), 호출 진입점 `run.yml`, PR 점검 `selftest.yml`, 수동 릴리스 `release.yml`·`CHANGELOG.md`(2026-12-25, PR #21·#23 병합). 같은 날 시험판 `v1.0.0-rc.1`과 시작용 저장소 `newsletter_v2-starter`를 거쳐 정식 `v1.0.0` 릴리스(`@v1` 태그 생성, 시작용 저장소 `@v1` 전환) 완료. 실측한 범위와 하지 않은 범위는 §6 위험 (8) | v1.0.0 릴리스 |
 | 추후 | 임시 서브섹션 운영, 수신자 확대, 품질 튜닝, 2단계 hydrogen 전환 측정, `newsletter.yml`을 `run.yml` 호출로 통합 | 백로그 |
 
 ---

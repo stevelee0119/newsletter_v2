@@ -134,7 +134,7 @@ newsletter_v2/
 
 이 저장소를 복사하지 않고, 자기 GitHub 저장소에서 이 프로그램을 버전을 지정해 불러 돌립니다. 새 버전이 릴리스되면 `@v1`을 따라 다음 실행부터 반영됩니다. API 키는 각자 발급해 자기 저장소 Secrets에 등록하며, 이 저장소에는 어떤 키도 들어 있지 않습니다.
 
-> `@v1`과 시작용 저장소는 첫 릴리스(v1.0.0)부터 쓸 수 있습니다. 릴리스 여부와 최신 버전은 [릴리스 목록](https://github.com/stevelee0119/newsletter_v2/releases)에서, 버전별 변경은 [CHANGELOG.md](CHANGELOG.md)에서 확인합니다.
+> 최신 버전은 [릴리스 목록](https://github.com/stevelee0119/newsletter_v2/releases)에서, 버전별 변경은 [CHANGELOG.md](CHANGELOG.md)에서 확인합니다.
 
 1. **복사** — [시작용 저장소](https://github.com/stevelee0119/newsletter_v2-starter)에서 **Use this template**으로 자기 저장소를 만듭니다(빈 저장소에 아래 파일 하나를 직접 넣어도 됩니다).
 2. **Secrets 등록** — 자기 저장소 Settings → Secrets and variables → Actions에 `GEMINI_API_KEY`(필수)와 필요한 선택 키를 등록합니다. 발급 방법은 [SETUP.md](SETUP.md)에 있습니다.

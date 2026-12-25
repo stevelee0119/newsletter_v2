@@ -14,7 +14,7 @@
 
 ## A. 내 저장소에서 불러 쓰기 (권장)
 
-> `@v1`과 시작용 저장소는 첫 릴리스(v1.0.0)부터 쓸 수 있습니다. 릴리스 여부는 [릴리스 목록](https://github.com/stevelee0119/newsletter_v2/releases)에서 확인합니다.
+> 최신 버전은 [릴리스 목록](https://github.com/stevelee0119/newsletter_v2/releases)에서, 버전별 변경은 [CHANGELOG.md](CHANGELOG.md)에서 확인합니다.
 
 **준비물**: GitHub 계정, Gemini API 키(필수, 유료 결제 설정 — §1), 텔레그램 봇(받아 보려면 — §2). 네이버 검색 API 키(§3-1)는 선택입니다.
 
