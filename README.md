@@ -252,9 +252,9 @@ python -m src.main run
 
 ## 발송 채널
 
-| 채널 | 우선순위 | 내용 | 필요 Secrets |
-|---|---|---|---|
-| 텔레그램 | 유일 채널 | 전문 (4,000자 이내 기사·섹션 경계 단위 분할, HTML 진하게 표시, 청크별 자동 재시도) | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` |
+| 채널 | 내용 | 필요 Secrets |
+|---|---|---|
+| 텔레그램 | 전문 (4,000자 이내 기사·섹션 경계 단위 분할, HTML 진하게 표시, 청크별 자동 재시도) | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` |
 
 ## 비용
 

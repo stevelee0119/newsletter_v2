@@ -75,3 +75,56 @@ def test_missing_archive_folder_means_no_history(tmp_path, monkeypatch):
     articles = [{"title": "가", "link": "https://x.kr/1", "source": "연합뉴스"}]
     assert filter_previously_sent(articles, missing, "2026-12-25.md", 7) == articles
     assert not missing.exists()
+
+
+# ---------------- 발송 경로(텔레그램 단일 채널) ----------------
+
+def _send_in_process(tmp_path, monkeypatch, status: int):
+    """out/newsletter.txt를 두고 main.send()를 돌려, 텔레그램으로 나간 요청을 모아 돌려준다."""
+    from types import SimpleNamespace
+
+    from src import deliver as D
+    from src import main as M
+
+    (tmp_path / "newsletter.txt").write_text("🗞️ ['26. 12. 25.(금) 국방·법무 주요 뉴스 브리핑] 🗞️\n\n• 기사 <제목>(매체)\nhttps://example.invalid/1\n",
+                                             encoding="utf-8")
+    sent = []
+
+    def fake_request(method, url, **kwargs):
+        sent.append((method, url, kwargs["json"]))
+        return SimpleNamespace(status_code=status, text="오류 본문", headers={}, raise_for_status=_raiser(status))
+
+    monkeypatch.setattr(M, "OUT_DIR", tmp_path)
+    monkeypatch.setattr(D.requests, "request", fake_request)
+    monkeypatch.setattr(D.time, "sleep", lambda s: None)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "TOKEN")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+    monkeypatch.delenv("RESEND_ARCHIVE", raising=False)
+    return M, sent
+
+
+def _raiser(status: int):
+    import requests
+
+    def raise_for_status():
+        if status >= 400:
+            raise requests.HTTPError(f"{status} Client Error")
+    return raise_for_status
+
+
+def test_send_posts_the_generated_text_to_telegram(tmp_path, monkeypatch):
+    M, sent = _send_in_process(tmp_path, monkeypatch, 200)
+    M.send()
+    (method, url, body), = sent
+    assert method == "POST" and url == "https://api.telegram.org/botTOKEN/sendMessage"
+    assert body["chat_id"] == "42" and body["parse_mode"] == "HTML"
+    assert body["text"].startswith("<b>🗞️ [") and "• 기사 &lt;제목&gt;(매체)" in body["text"]  # 제목 줄만 진하게, 본문은 이스케이프
+
+
+def test_send_fails_the_run_when_telegram_rejects_the_message(tmp_path, monkeypatch):
+    import pytest
+
+    M, sent = _send_in_process(tmp_path, monkeypatch, 400)
+    with pytest.raises(RuntimeError, match="텔레그램 발송이 실패했습니다"):
+        M.send()
+    assert len(sent) == 1  # 400은 재시도하지 않는다
