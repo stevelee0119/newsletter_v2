@@ -10,12 +10,12 @@
 |---|---|
 | **무엇을** | 국방·군 법무·법조 뉴스를 매일 모아 중복·과거 기사를 걸러내고, 섹션별로 정리한 브리핑 한 통을 만듭니다 |
 | **어떻게** | Google News RSS 171개 키워드 수집 → 3단계 중복·과거 기사 필터링 → 섹션 분류·중요도 정렬 → 신선도 검증 |
-| **어디로** | 텔레그램으로 발송하고, 저장소 [`newsletters/`](newsletters/)와 **[웹 아카이브](https://stevelee0119.github.io/newsletter_v2/)**([RSS](https://stevelee0119.github.io/newsletter_v2/feed.xml))에 매일 공개합니다 |
+| **어디로** | 텔레그램으로 발송하고, 저장소 [`newsletters/`](newsletters/)와 **[웹 아카이브](https://stevelee0119.github.io/newsletter_v2/)**([RSS 구독](https://stevelee0119.github.io/newsletter_v2/rss.html))에 매일 공개합니다 |
 | **비용** | GitHub Actions에서 실행 — 서버·PC 불필요. AI 분류에 Gemini API 키가 필요하며 그 비용은 키를 등록한 사람이 부담([비용](#비용)) |
 
 ### 실제 발송본 예시
 
-최신 발송본: **[웹 아카이브(키워드 검색·RSS 구독)](https://stevelee0119.github.io/newsletter_v2/)** 또는 **[newsletters/](newsletters/)** 폴더에서 날짜별로 바로 읽을 수 있습니다.
+최신 발송본: **[웹 아카이브(키워드 검색·카톡/SNS 복사·RSS 구독)](https://stevelee0119.github.io/newsletter_v2/)** 또는 **[newsletters/](newsletters/)** 폴더에서 날짜별로 바로 읽을 수 있습니다.
 
 ```
 🗞️ ['26. 12. 25.(금) 국방·법무 주요 뉴스 브리핑] 🗞️
@@ -270,7 +270,7 @@ python -m src.main run
 - **[CLAUDE.md](CLAUDE.md)** — 저장소 작업 규칙 (문서 동기화·검증·릴리스 원칙 등)
 - **[CHANGELOG.md](CHANGELOG.md)** — 버전별 변경 기록과 v1 동안 바꾸지 않는 범위
 - **[config.yaml](config.yaml)** — 키워드·섹션·언론사 순위 설정
-- **[웹 아카이브](https://stevelee0119.github.io/newsletter_v2/)** ([RSS 피드](https://stevelee0119.github.io/newsletter_v2/feed.xml)) · **[newsletters/](newsletters/)** — 발송된 뉴스레터 아카이브
+- **[웹 아카이브](https://stevelee0119.github.io/newsletter_v2/)** ([RSS 구독 안내](https://stevelee0119.github.io/newsletter_v2/rss.html) · [feed.xml](https://stevelee0119.github.io/newsletter_v2/feed.xml)) · **[newsletters/](newsletters/)** — 발송된 뉴스레터 아카이브
 
 ## 라이선스
 

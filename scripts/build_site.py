@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import urllib.parse
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -41,6 +42,26 @@ class Issue:
     body_html: str
     article_count: int
     titles: list[str]
+    plain_text: str = ""
+    rss_html: str = ""
+
+
+def normalize_plain_text(raw_text: str) -> str:
+    """발송 원문의 줄 끝 공백과 앞뒤 빈 줄만 정리하고 섹션 간격은 그대로 보존한다."""
+    return "\n".join(ln.rstrip() for ln in raw_text.strip().splitlines())
+
+
+def build_sns_summary(issue: Issue, issue_url: str, *, max_titles: int = 5) -> str:
+    """단톡방·SNS 공유용 핵심 기사 요약 + 웹 아카이브 고유 주소 텍스트를 만든다."""
+    parts = [issue.headline]
+    if issue.titles:
+        picked = [f"• {t}" for t in issue.titles[:max_titles]]
+        remain = issue.article_count - len(picked)
+        if remain > 0:
+            picked.append(f"…외 {remain}건 (총 {issue.article_count}건)")
+        parts.append("\n".join(picked))
+    parts.append(f"👉 전체 브리핑 보기: {issue_url}")
+    return "\n\n".join(parts)
 
 
 def _is_http_url(text: str) -> bool:
@@ -70,21 +91,34 @@ def parse_issue(date_str: str, raw_text: str) -> Issue:
         headline = lines[idx].strip()
         idx += 1
 
+    sec_starts = [i for i in range(idx, len(lines)) if lines[i].strip().startswith(_SECTION_HEADERS)]
+    section_plain_by_idx: dict[int, str] = {}
+    for pos, start_i in enumerate(sec_starts):
+        end_i = sec_starts[pos + 1] if pos + 1 < len(sec_starts) else len(lines)
+        sec_lines = [ln.rstrip() for ln in lines[start_i:end_i] if ln.strip() != "//끝//"]
+        sec_body = "\n".join(sec_lines).strip()
+        section_plain_by_idx[start_i] = f"{headline}\n\n{sec_body}" if headline else sec_body
+
     html_parts: list[str] = []
+    rss_parts: list[str] = []
     in_list = False
     article_count = 0
     titles: list[str] = []
 
+    def emit(fragment: str, *, rss_fragment: str | None = None) -> None:
+        html_parts.append(fragment)
+        rss_parts.append(fragment if rss_fragment is None else rss_fragment)
+
     def close_list() -> None:
         nonlocal in_list
         if in_list:
-            html_parts.append("</ul>")
+            emit("</ul>")
             in_list = False
 
     def open_list() -> None:
         nonlocal in_list
         if not in_list:
-            html_parts.append('<ul class="news-list">')
+            emit('<ul class="news-list">')
             in_list = True
 
     while idx < len(lines):
@@ -95,20 +129,27 @@ def parse_issue(date_str: str, raw_text: str) -> Issue:
 
         if line == "//끝//":
             close_list()
-            html_parts.append('<p class="end-mark">//끝//</p>')
+            emit('<p class="end-mark">//끝//</p>')
             idx += 1
             continue
 
         if line.startswith(_SECTION_HEADERS):
             close_list()
-            html_parts.append(f'<h2 class="sec-title">{html.escape(line)}</h2>')
+            sec_copy = html.escape(section_plain_by_idx.get(idx, line), quote=True)
+            sec_h2 = f'<h2 class="sec-title">{html.escape(line)}</h2>'
+            emit(
+                f'<div class="sec-head">{sec_h2}'
+                f'<button type="button" class="btn-sec-copy" data-copy="{sec_copy}" '
+                f'data-done="✅ 섹션 복사됨">📋 섹션 복사</button></div>',
+                rss_fragment=sec_h2,
+            )
             idx += 1
             continue
 
         sub = _SUBHEADING_RE.match(line)
         if sub:
             close_list()
-            html_parts.append(f'<h3 class="sub-title">{html.escape(line)}</h3>')
+            emit(f'<h3 class="sub-title">{html.escape(line)}</h3>')
             idx += 1
             continue
 
@@ -130,7 +171,7 @@ def parse_issue(date_str: str, raw_text: str) -> Issue:
                         media_html = f' <span class="media">{html.escape(m.group(2))}</span>'
 
                 marker_cls = "marker-pin" if marker in ("✔️", "✅") else "marker-dot"
-                html_parts.append(
+                emit(
                     f'<li class="news-item">'
                     f'<span class="{marker_cls}">{html.escape(marker)}</span> '
                     f'<a href="{href}" target="_blank" rel="noopener noreferrer">'
@@ -145,7 +186,7 @@ def parse_issue(date_str: str, raw_text: str) -> Issue:
                 open_list()
                 prefix_text, url_text = inline.group(1), inline.group(2)
                 href = html.escape(url_text, quote=True)
-                html_parts.append(
+                emit(
                     f'<li class="news-item schedule-item">{html.escape(prefix_text)}'
                     f'<a href="{href}" target="_blank" rel="noopener noreferrer">{html.escape(url_text)}</a></li>'
                 )
@@ -153,18 +194,18 @@ def parse_issue(date_str: str, raw_text: str) -> Issue:
                 continue
 
             open_list()
-            html_parts.append(f'<li class="news-item muted-item">{html.escape(line)}</li>')
+            emit(f'<li class="news-item muted-item">{html.escape(line)}</li>')
             idx += 1
             continue
 
         close_list()
         if _is_http_url(line):
             href = html.escape(line, quote=True)
-            html_parts.append(
+            emit(
                 f'<p class="raw-link"><a href="{href}" target="_blank" rel="noopener noreferrer">{html.escape(line)}</a></p>'
             )
         else:
-            html_parts.append(f"<p>{html.escape(line)}</p>")
+            emit(f"<p>{html.escape(line)}</p>")
         idx += 1
 
     close_list()
@@ -175,6 +216,8 @@ def parse_issue(date_str: str, raw_text: str) -> Issue:
         body_html="\n".join(html_parts),
         article_count=article_count,
         titles=titles,
+        plain_text=normalize_plain_text(raw_text),
+        rss_html="\n".join(rss_parts),
     )
 
 
@@ -208,6 +251,8 @@ _STYLE = """
   --border: #e2e8f0;
   --accent: #1d4ed8;
   --accent-soft: #eff6ff;
+  --ok: #15803d;
+  --ok-soft: #dcfce7;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -218,6 +263,8 @@ _STYLE = """
     --border: #1f2937;
     --accent: #60a5fa;
     --accent-soft: #1e293b;
+    --ok: #4ade80;
+    --ok-soft: #14532d;
   }
 }
 * { box-sizing: border-box; }
@@ -231,17 +278,9 @@ body {
 }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
+button { font-family: inherit; cursor: pointer; }
 .wrap { max-width: 880px; margin: 0 auto; padding: 24px 16px 64px; }
-.topbar {
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 20px 22px;
-  margin-bottom: 20px;
-}
-.brand { font-size: 1.25rem; font-weight: 800; color: var(--text); display: inline-block; }
-.subtitle { margin: 6px 0 14px; color: var(--muted); font-size: 0.94rem; }
-.nav-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.nav-links { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
 .btn {
   display: inline-flex;
   align-items: center;
@@ -253,8 +292,16 @@ a:hover { text-decoration: underline; }
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--text);
+  text-decoration: none;
+  transition: border-color 0.15s, background 0.15s;
 }
+.btn:hover { border-color: var(--accent); text-decoration: none; }
 .btn-primary { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.btn.is-copied, .btn-sec-copy.is-copied {
+  background: var(--ok-soft);
+  border-color: var(--ok);
+  color: var(--ok);
+}
 .card {
   background: var(--card);
   border: 1px solid var(--border);
@@ -263,7 +310,26 @@ a:hover { text-decoration: underline; }
   margin-bottom: 20px;
 }
 .issue-meta { color: var(--muted); font-size: 0.88rem; margin-bottom: 6px; }
-.issue-headline { font-size: 1.32rem; font-weight: 800; margin: 0 0 18px; line-height: 1.4; }
+.issue-headline { font-size: 1.32rem; font-weight: 800; margin: 0 0 14px; line-height: 1.4; }
+.share-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin: 0 0 18px;
+}
+.share-box-bottom { margin: 22px 0 0; }
+.share-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.share-hint { margin: 8px 0 0; font-size: 0.82rem; color: var(--muted); line-height: 1.5; }
+.sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 28px 0 12px;
+  padding-bottom: 6px;
+  border-bottom: 2px solid var(--border);
+}
 .sec-title {
   font-size: 1.12rem;
   font-weight: 800;
@@ -271,6 +337,22 @@ a:hover { text-decoration: underline; }
   padding-bottom: 6px;
   border-bottom: 2px solid var(--border);
 }
+.sec-head .sec-title {
+  margin: 0;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+.btn-sec-copy {
+  flex-shrink: 0;
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+}
+.btn-sec-copy:hover { border-color: var(--accent); color: var(--accent); }
 .sub-title {
   font-size: 0.98rem;
   font-weight: 700;
@@ -322,7 +404,221 @@ a:hover { text-decoration: underline; }
 .search-results li { padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 0.9rem; }
 .search-results .hit-date { font-weight: 700; margin-right: 8px; }
 .footer { text-align: center; color: var(--muted); font-size: 0.84rem; margin-top: 28px; }
+.copy-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%) translateY(16px);
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid #334155;
+  padding: 10px 16px;
+  border-radius: 999px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+  z-index: 1000;
+  max-width: calc(100vw - 32px);
+  text-align: center;
+}
+.copy-toast.is-visible { opacity: 1; transform: translateX(-50%) translateY(0); }
+.rss-modal {
+  border: none;
+  border-radius: 14px;
+  padding: 0;
+  max-width: 520px;
+  width: calc(100% - 32px);
+  background: var(--card);
+  color: var(--text);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+}
+.rss-modal::backdrop { background: rgba(15, 23, 42, 0.55); }
+.rss-modal-box { padding: 22px 24px; border: 1px solid var(--border); border-radius: 14px; }
+.rss-modal-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; }
+.rss-modal-title { font-size: 1.12rem; font-weight: 800; margin: 0; }
+.rss-modal-desc { font-size: 0.9rem; color: var(--muted); margin: 0 0 14px; line-height: 1.55; }
+.rss-label { font-size: 0.82rem; font-weight: 700; color: var(--muted); margin: 14px 0 6px; }
+.rss-url-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.rss-url-input {
+  flex: 1 1 240px;
+  padding: 8px 10px;
+  font-size: 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+}
+.rss-apps { display: flex; flex-wrap: wrap; gap: 8px; }
+.rss-slack-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 0.84rem;
+}
+.rss-slack-code {
+  display: block;
+  margin: 6px 0 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+  word-break: break-all;
+}
+.rss-modal-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 0.83rem;
+}
 """
+
+_COMMON_SCRIPT = """
+  <script>
+  (function() {
+    const toast = document.getElementById('copy-toast');
+    let toastTimer = null;
+    function showToast(msg) {
+      if (!toast) return;
+      toast.textContent = msg;
+      toast.classList.add('is-visible');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove('is-visible'), 2200);
+    }
+    async function writeClipboard(text) {
+      if (navigator.clipboard && window.isSecureContext) {
+        try {
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch (_) {}
+      }
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-9999px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, ta.value.length);
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch (_) {}
+      document.body.removeChild(ta);
+      return ok;
+    }
+    function markCopied(btn) {
+      if (!btn._origLabel) btn._origLabel = btn.textContent;
+      btn.textContent = btn.getAttribute('data-done') || '✅ 복사됨';
+      btn.classList.add('is-copied');
+      clearTimeout(btn._copyTimer);
+      btn._copyTimer = setTimeout(() => {
+        btn.textContent = btn._origLabel;
+        btn.classList.remove('is-copied');
+      }, 2000);
+    }
+    document.addEventListener('click', async (e) => {
+      const rssOpen = e.target.closest('[data-open-rss]');
+      if (rssOpen && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+        const modal = document.getElementById('rss-modal');
+        if (modal) {
+          e.preventDefault();
+          if (typeof modal.showModal === 'function') modal.showModal();
+          else modal.setAttribute('open', '');
+        }
+        return;
+      }
+      const rssClose = e.target.closest('[data-close-rss]');
+      if (rssClose) {
+        const modal = document.getElementById('rss-modal');
+        if (modal) {
+          if (typeof modal.close === 'function' && modal.open) modal.close();
+          else modal.removeAttribute('open');
+        }
+        return;
+      }
+      const btn = e.target.closest('[data-copy], [data-copy-kind]');
+      if (!btn) return;
+      let text = btn.getAttribute('data-copy');
+      const kind = btn.getAttribute('data-copy-kind');
+      if (kind) {
+        const article = btn.closest('article');
+        const holder = article && article.querySelector('.share-payloads');
+        text = holder ? holder.getAttribute('data-' + kind) : '';
+      }
+      if (!text) return;
+      const ok = await writeClipboard(text);
+      if (!ok) {
+        showToast('복사에 실패했습니다. 브라우저 권한을 확인해 주세요.');
+        return;
+      }
+      markCopied(btn);
+      if (kind === 'summary') {
+        showToast('요약과 아카이브 링크가 복사되었습니다. 단톡방·SNS에 붙여넣으세요.');
+      } else if (kind === 'full' || btn.classList.contains('btn-sec-copy')) {
+        showToast('원문이 복사되었습니다. 카카오톡·텔레그램 등에 바로 붙여넣으세요.');
+      } else {
+        showToast('클립보드에 복사되었습니다.');
+      }
+    });
+    const rssModal = document.getElementById('rss-modal');
+    if (rssModal) {
+      rssModal.addEventListener('click', (e) => {
+        if (e.target === rssModal) {
+          if (typeof rssModal.close === 'function') rssModal.close();
+          else rssModal.removeAttribute('open');
+        }
+      });
+    }
+  })();
+  </script>
+"""
+
+
+def _render_share_controls(issue: Issue, *, issue_url: str) -> tuple[str, str, str]:
+    """(숨은 복사 데이터 태그, 상단 복사 바, 하단 복사 바) HTML 튜플을 반환한다."""
+    full_attr = html.escape(issue.plain_text, quote=True)
+    summary_attr = html.escape(build_sns_summary(issue, issue_url), quote=True)
+    payloads = f'<div class="share-payloads" hidden data-full="{full_attr}" data-summary="{summary_attr}"></div>'
+    buttons = (
+        '<div class="share-actions">'
+        '<button type="button" class="btn btn-primary" data-copy-kind="full" data-done="✅ 전문 복사됨!">'
+        "📋 전문 복사 (카톡·텔레그램용)</button>"
+        '<button type="button" class="btn" data-copy-kind="summary" data-done="✅ 요약+링크 복사됨!">'
+        "📝 요약+링크 복사 (단톡방·SNS용)</button>"
+        "</div>"
+    )
+    top_bar = (
+        f'<div class="share-box">{buttons}'
+        '<p class="share-hint">모든 기사 제목·링크 원문을 그대로 붙여넣으려면 <strong>전문 복사</strong>(또는 각 섹션 오른쪽 '
+        "<strong>섹션 복사</strong>), 핵심 5건과 웹 아카이브 주소만 짧게 전파하려면 <strong>요약+링크 복사</strong>를 누르세요.</p>"
+        "</div>"
+    )
+    bottom_bar = f'<div class="share-box share-box-bottom">{buttons}</div>'
+    return payloads, top_bar, bottom_bar
+
+
+def _render_nav_links(*, root_prefix: str, repo_url: str, starter_url: str) -> str:
+    home = html.escape(f"{root_prefix}index.html", quote=True)
+    rss_guide = html.escape(f"{root_prefix}rss.html", quote=True)
+    starter = html.escape(starter_url, quote=True)
+    repo = html.escape(repo_url, quote=True)
+    return (
+        '<nav class="nav-links">'
+        f'<a class="btn btn-primary" href="{home}">최신 브리핑</a>'
+        f'<a class="btn" href="{rss_guide}" data-open-rss="1">📡 RSS 구독</a>'
+        f'<a class="btn" href="{starter}" target="_blank" rel="noopener noreferrer">🚀 내 저장소에서 돌리기 (@v1)</a>'
+        f'<a class="btn" href="{repo}" target="_blank" rel="noopener noreferrer">⭐ GitHub 오픈소스</a>'
+        "</nav>"
+    )
 
 
 def _page_shell(
@@ -341,9 +637,13 @@ def _page_shell(
     c = html.escape(canonical_url, quote=True)
     r = html.escape(rss_url, quote=True)
     repo = html.escape(repo_url, quote=True)
-    starter = html.escape(starter_url, quote=True)
-    home = html.escape(f"{root_prefix}index.html", quote=True)
+    rss_guide = html.escape(f"{root_prefix}rss.html", quote=True)
     feed = html.escape(f"{root_prefix}feed.xml", quote=True)
+    encoded_rss = urllib.parse.quote(rss_url, safe="")
+    feedly_url = html.escape(f"https://feedly.com/i/subscription/feed%2F{encoded_rss}", quote=True)
+    inoreader_url = html.escape(f"https://www.inoreader.com/?add_feed={encoded_rss}", quote=True)
+    feed_app_url = html.escape(f"feed:{rss_url}", quote=True)
+    slack_cmd = html.escape(f"/feed subscribe {rss_url}", quote=True)
     return f"""<!doctype html>
 <html lang="ko">
 <head>
@@ -354,29 +654,56 @@ def _page_shell(
   <link rel="canonical" href="{c}">
   <link rel="alternate" type="application/rss+xml" title="국방·법무 주요 뉴스 브리핑 RSS" href="{r}">
   <meta property="og:type" content="article">
+  <meta property="og:site_name" content="국방·법무 주요 뉴스 브리핑">
+  <meta property="og:locale" content="ko_KR">
   <meta property="og:title" content="{t}">
   <meta property="og:description" content="{d}">
   <meta property="og:url" content="{c}">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="{t}">
+  <meta name="twitter:description" content="{d}">
   <style>{_STYLE}</style>
 </head>
 <body>
   <div class="wrap">
-    <header class="topbar">
-      <a class="brand" href="{home}">🗞️ 국방·법무 주요 뉴스 브리핑</a>
-      <p class="subtitle">매일 아침 171개 키워드로 자동 수집·중복 제거·신선도 검증한 주요 매체 뉴스 아카이브</p>
-      <nav class="nav-links">
-        <a class="btn btn-primary" href="{home}">최신 브리핑</a>
-        <a class="btn" href="{feed}">📡 RSS 구독</a>
-        <a class="btn" href="{starter}" target="_blank" rel="noopener noreferrer">🚀 내 저장소에서 돌리기 (@v1)</a>
-        <a class="btn" href="{repo}" target="_blank" rel="noopener noreferrer">⭐ GitHub 오픈소스</a>
-      </nav>
-    </header>
     {content_html}
     <footer class="footer">
       자동 생성 오픈소스: <a href="{repo}" target="_blank" rel="noopener noreferrer">stevelee0119/newsletter_v2</a> ·
       기사 제목과 원문 저작권은 각 언론사에 있습니다.
     </footer>
   </div>
+  <dialog id="rss-modal" class="rss-modal" aria-labelledby="rss-modal-title">
+    <div class="rss-modal-box">
+      <div class="rss-modal-head">
+        <h2 id="rss-modal-title" class="rss-modal-title">📡 RSS로 매일 자동 받아보기</h2>
+        <button type="button" class="btn" data-close-rss="1">닫기</button>
+      </div>
+      <p class="rss-modal-desc">RSS 리더 앱이나 슬랙(Slack)·아웃룩에 피드 주소를 한 번 등록해 두면 매일 아침 새 브리핑이 자동으로 들어옵니다.</p>
+      <div class="rss-label">1. 자주 쓰는 RSS 리더에서 바로 구독</div>
+      <div class="rss-apps">
+        <a class="btn btn-primary" href="{feedly_url}" target="_blank" rel="noopener noreferrer">🟢 Feedly에서 구독</a>
+        <a class="btn btn-primary" href="{inoreader_url}" target="_blank" rel="noopener noreferrer">🔵 Inoreader에서 구독</a>
+        <a class="btn" href="{feed_app_url}">📲 기본 RSS 앱 열기</a>
+      </div>
+      <div class="rss-label">2. RSS 주소 직접 복사 (아웃룩·NetNewsWire·Reeder 등)</div>
+      <div class="rss-url-row">
+        <input type="text" class="rss-url-input" value="{r}" readonly aria-label="RSS 피드 주소">
+        <button type="button" class="btn btn-primary" data-copy="{r}" data-done="✅ 주소 복사됨!">📋 주소 복사</button>
+      </div>
+      <div class="rss-label">3. 슬랙(Slack) 채널에서 매일 아침 자동 수신</div>
+      <div class="rss-slack-box">
+        원하는 슬랙 채널 입력창에 아래 명령어를 붙여넣으세요.
+        <code class="rss-slack-code">{slack_cmd}</code>
+        <button type="button" class="btn" data-copy="{slack_cmd}" data-done="✅ 명령어 복사됨!">📋 슬랙 명령어 복사</button>
+      </div>
+      <div class="rss-modal-foot">
+        <span><a href="{rss_guide}">구독 안내 페이지</a> · <a href="{feed}" target="_blank" rel="noopener noreferrer">원본 XML (feed.xml)</a></span>
+        <button type="button" class="btn" data-close-rss="1">확인</button>
+      </div>
+    </div>
+  </dialog>
+  <div id="copy-toast" class="copy-toast" role="status" aria-live="polite"></div>
+{_COMMON_SCRIPT}
 </body>
 </html>
 """
@@ -392,6 +719,9 @@ def _render_issue_page(
     starter_url: str,
 ) -> str:
     weekday = WEEKDAYS_KO[issue.day.weekday()]
+    issue_url = f"{site_url}/issues/{issue.date_str}.html"
+    payloads, top_share, bottom_share = _render_share_controls(issue, issue_url=issue_url)
+    nav_html = _render_nav_links(root_prefix="../", repo_url=repo_url, starter_url=starter_url)
     prev_btn = (
         f'<a class="btn" href="{html.escape(prev_issue.date_str, quote=True)}.html">← 이전 호 ({html.escape(prev_issue.date_str)})</a>'
         if prev_issue
@@ -402,22 +732,31 @@ def _render_issue_page(
         if next_issue
         else "<span></span>"
     )
+    meta_links: list[str] = []
+    if prev_issue:
+        meta_links.append(f'<a href="{html.escape(prev_issue.date_str, quote=True)}.html">← 이전 호</a>')
+    if next_issue:
+        meta_links.append(f'<a href="{html.escape(next_issue.date_str, quote=True)}.html">다음 호 →</a>')
+    meta_tail = (" · " + " · ".join(meta_links)) if meta_links else ""
     desc = f"{issue.date_str}({weekday}) 국방·군 법무·법조 주요 뉴스 브리핑 ({issue.article_count}건)"
     if issue.titles:
         desc += " — " + " · ".join(issue.titles[:3])
     body = f"""
-    <div class="pager">{prev_btn}{next_btn}</div>
     <article class="card">
-      <div class="issue-meta">{html.escape(issue.date_str)} ({weekday}) · 수록 링크 {issue.article_count}건</div>
+      {payloads}
+      <div class="issue-meta">{html.escape(issue.date_str)} ({weekday}) · 수록 링크 {issue.article_count}건{meta_tail}</div>
       <h1 class="issue-headline">{html.escape(issue.headline)}</h1>
+      {nav_html}
+      {top_share}
       {issue.body_html}
+      {bottom_share}
     </article>
     <div class="pager">{prev_btn}{next_btn}</div>
     """
     return _page_shell(
         title=f"{issue.date_str} 국방·법무 주요 뉴스 브리핑",
         description=desc[:200],
-        canonical_url=f"{site_url}/issues/{issue.date_str}.html",
+        canonical_url=issue_url,
         rss_url=f"{site_url}/feed.xml",
         root_prefix="../",
         repo_url=repo_url,
@@ -433,8 +772,9 @@ def _render_index_page(
     repo_url: str,
     starter_url: str,
 ) -> str:
+    nav_html = _render_nav_links(root_prefix="", repo_url=repo_url, starter_url=starter_url)
     if not issues:
-        empty_html = '<section class="card"><p>아직 발행된 뉴스레터 아카이브가 없습니다.</p></section>'
+        empty_html = f'<section class="card">{nav_html}<p>아직 발행된 뉴스레터 아카이브가 없습니다.</p></section>'
         return _page_shell(
             title="국방·법무 주요 뉴스 브리핑 아카이브",
             description="국방·군 법무·법조 일간 뉴스 브리핑 웹 아카이브",
@@ -448,6 +788,8 @@ def _render_index_page(
 
     latest = issues[0]
     weekday = WEEKDAYS_KO[latest.day.weekday()]
+    latest_url = f"{site_url}/issues/{latest.date_str}.html"
+    payloads, top_share, bottom_share = _render_share_controls(latest, issue_url=latest_url)
     archive_cards = "\n".join(
         f'<a class="archive-link" href="issues/{html.escape(it.date_str, quote=True)}.html">'
         f"<span>{html.escape(it.date_str)} ({WEEKDAYS_KO[it.day.weekday()]})</span>"
@@ -499,7 +841,16 @@ def _render_index_page(
     </script>
     """
     content = f"""
-    <section class="card">
+    <article class="card">
+      {payloads}
+      <div class="issue-meta">최신호 · {html.escape(latest.date_str)} ({weekday}) · 수록 링크 {latest.article_count}건 · <a href="issues/{html.escape(latest.date_str, quote=True)}.html">고유 주소</a> · <a href="#archive">지난 호 검색 ↓</a></div>
+      <h1 class="issue-headline">{html.escape(latest.headline)}</h1>
+      {nav_html}
+      {top_share}
+      {latest.body_html}
+      {bottom_share}
+    </article>
+    <section id="archive" class="card">
       <div class="issue-meta">전체 아카이브 {len(issues)}호 ({html.escape(issues[-1].date_str)} ~ {html.escape(latest.date_str)})</div>
       <input id="q" class="search-box" type="search" placeholder="지난 브리핑 제목·키워드·날짜 검색 (예: 헌재, 특검, KF-21, 2026-12)">
       <ul id="hits" class="search-results"></ul>
@@ -510,11 +861,6 @@ def _render_index_page(
         </div>
       </details>
     </section>
-    <article class="card">
-      <div class="issue-meta">최신호 · {html.escape(latest.date_str)} ({weekday}) · 수록 링크 {latest.article_count}건 · <a href="issues/{html.escape(latest.date_str, quote=True)}.html">고유 주소</a></div>
-      <h1 class="issue-headline">{html.escape(latest.headline)}</h1>
-      {latest.body_html}
-    </article>
     {script}
     """
     return _page_shell(
@@ -533,6 +879,80 @@ def _xml_escape(text: str) -> str:
     return html.escape(text, quote=True)
 
 
+def _render_rss_guide_page(
+    issues: list[Issue],
+    *,
+    site_url: str,
+    repo_url: str,
+    starter_url: str,
+) -> str:
+    """브라우저에서 바로 구독할 수 있는 표준 HTML5 RSS 구독 안내 페이지(rss.html)를 렌더링한다."""
+    rss_url = f"{site_url}/feed.xml"
+    nav_html = _render_nav_links(root_prefix="", repo_url=repo_url, starter_url=starter_url)
+    encoded_rss = urllib.parse.quote(rss_url, safe="")
+    feedly_url = html.escape(f"https://feedly.com/i/subscription/feed%2F{encoded_rss}", quote=True)
+    inoreader_url = html.escape(f"https://www.inoreader.com/?add_feed={encoded_rss}", quote=True)
+    feed_app_url = html.escape(f"feed:{rss_url}", quote=True)
+    escaped_rss = html.escape(rss_url, quote=True)
+    slack_cmd = html.escape(f"/feed subscribe {rss_url}", quote=True)
+    recent_items = "\n".join(
+        f'<li><a class="hit-date" href="issues/{html.escape(it.date_str, quote=True)}.html">'
+        f"{html.escape(it.date_str)} ({WEEKDAYS_KO[it.day.weekday()]})</a>"
+        f"{html.escape(it.headline)}</li>"
+        for it in issues[:RSS_MAX_ITEMS]
+    )
+    recent_block = (
+        f'<ul class="search-results">{recent_items}</ul>'
+        if recent_items
+        else '<p class="muted-item">아직 발행된 호가 없습니다.</p>'
+    )
+    body = f"""
+    <section class="card">
+      <div class="issue-meta">📡 RSS 2.0 자동 구독 안내</div>
+      <h1 class="issue-headline">RSS로 매일 아침 새 브리핑 자동 받아보기</h1>
+      {nav_html}
+      <p class="rss-modal-desc">
+        RSS 리더 앱이나 슬랙(Slack)·아웃룩에 아래 피드 주소를 한 번 등록해 두면 새 브리핑이 발행될 때마다 자동으로 도착합니다.
+      </p>
+      <div class="rss-label">1. 자주 쓰는 RSS 리더 앱에서 바로 구독</div>
+      <div class="rss-apps">
+        <a class="btn btn-primary" href="{feedly_url}" target="_blank" rel="noopener noreferrer">🟢 Feedly에서 구독</a>
+        <a class="btn btn-primary" href="{inoreader_url}" target="_blank" rel="noopener noreferrer">🔵 Inoreader에서 구독</a>
+        <a class="btn" href="{feed_app_url}">📲 기본 RSS 앱 열기</a>
+      </div>
+      <div class="rss-label">2. RSS 피드 주소 복사 (아웃룩·NetNewsWire·Reeder 등)</div>
+      <div class="rss-url-row">
+        <input type="text" class="rss-url-input" value="{escaped_rss}" readonly aria-label="RSS 피드 주소">
+        <button type="button" class="btn btn-primary" data-copy="{escaped_rss}" data-done="✅ 주소 복사됨!">📋 주소 복사</button>
+      </div>
+      <div class="rss-label">3. 슬랙(Slack) 채널에서 매일 아침 자동 수신</div>
+      <div class="rss-slack-box">
+        원하는 슬랙 채널 입력창에 아래 명령어를 붙여넣으면 매일 아침 새 브리핑이 자동으로 올라옵니다.
+        <code class="rss-slack-code">{slack_cmd}</code>
+        <button type="button" class="btn" data-copy="{slack_cmd}" data-done="✅ 명령어 복사됨!">📋 슬랙 명령어 복사</button>
+      </div>
+      <div class="rss-modal-foot">
+        <span>기계 판독용 원본 XML 피드: <a href="feed.xml" target="_blank" rel="noopener noreferrer">feed.xml</a></span>
+        <a class="btn" href="index.html">← 최신 브리핑 보기</a>
+      </div>
+    </section>
+    <section class="card">
+      <div class="issue-meta">피드에 수록된 최근 브리핑 ({min(len(issues), RSS_MAX_ITEMS)}호)</div>
+      {recent_block}
+    </section>
+    """
+    return _page_shell(
+        title="RSS 구독 안내 — 국방·법무 주요 뉴스 브리핑",
+        description="Feedly·Inoreader·슬랙·아웃룩에서 국방·법무 주요 뉴스 브리핑을 RSS로 매일 자동 구독하는 방법",
+        canonical_url=f"{site_url}/rss.html",
+        rss_url=rss_url,
+        root_prefix="",
+        repo_url=repo_url,
+        starter_url=starter_url,
+        content_html=body,
+    )
+
+
 def render_rss(issues: list[Issue], *, site_url: str) -> str:
     """최신 RSS_MAX_ITEMS개 호를 RSS 2.0 XML로 렌더링한다."""
     selected = issues[:RSS_MAX_ITEMS]
@@ -547,13 +967,14 @@ def render_rss(issues: list[Issue], *, site_url: str) -> str:
         pub_dt = datetime(it.day.year, it.day.month, it.day.day, 6, 20, tzinfo=KST)
         pub_str = email.utils.format_datetime(pub_dt)
         link = f"{site_url}/issues/{it.date_str}.html"
+        desc_html = it.rss_html or it.body_html
         items_xml.append(
             f"""    <item>
       <title>{_xml_escape(it.headline)}</title>
       <link>{_xml_escape(link)}</link>
       <guid isPermaLink="true">{_xml_escape(link)}</guid>
       <pubDate>{_xml_escape(pub_str)}</pubDate>
-      <description>{_xml_escape(it.body_html)}</description>
+      <description>{_xml_escape(desc_html)}</description>
     </item>"""
         )
 
@@ -574,7 +995,10 @@ def render_rss(issues: list[Issue], *, site_url: str) -> str:
 
 
 def render_sitemap(issues: list[Issue], *, site_url: str) -> str:
-    urls = [f"  <url><loc>{_xml_escape(site_url)}/</loc></url>"]
+    urls = [
+        f"  <url><loc>{_xml_escape(site_url)}/</loc></url>",
+        f"  <url><loc>{_xml_escape(site_url)}/rss.html</loc></url>",
+    ]
     for it in issues:
         loc = f"{site_url}/issues/{it.date_str}.html"
         urls.append(f"  <url><loc>{_xml_escape(loc)}</loc><lastmod>{it.date_str}</lastmod></url>")
@@ -618,6 +1042,10 @@ def build_site(
 
     (out_dir / "index.html").write_text(
         _render_index_page(issues, site_url=clean_site_url, repo_url=repo_url, starter_url=starter_url),
+        encoding="utf-8",
+    )
+    (out_dir / "rss.html").write_text(
+        _render_rss_guide_page(issues, site_url=clean_site_url, repo_url=repo_url, starter_url=starter_url),
         encoding="utf-8",
     )
     search_payload = [{"date": it.date_str, "count": it.article_count, "titles": it.titles} for it in issues]
