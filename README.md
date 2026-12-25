@@ -110,6 +110,7 @@ newsletter_v2/
 │   └── main.py                     # 오케스트레이션 (generate / send / run / paths)
 ├── scripts/
 │   ├── build_site.py               # 정적 웹 아카이브·키워드 검색 색인·RSS 피드 빌더 (pages.yml이 사용)
+│   ├── site_assets/                # 링크 공유 미리보기 표지 (og-cover.png, 원본 og-cover.svg)
 │   ├── eval_models.py              # AI 모델 비교 실측 (발송·커밋 없음, out/eval/에 보고서)
 │   └── release_info.py             # 릴리스 버전 해석·CHANGELOG 본문 추출 (release.yml이 사용)
 ├── tests/                          # 시험 (python -m pytest tests)

@@ -11,6 +11,7 @@ on:
     paths:
       - "newsletters/**"
       - "scripts/build_site.py"
+      - "scripts/site_assets/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
