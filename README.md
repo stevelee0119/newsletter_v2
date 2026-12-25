@@ -116,6 +116,8 @@ newsletter_v2/
 │   ├── test_main_paths.py          # paths·send 명령의 위치
 │   ├── test_required_keys.py       # 필수 키 조기 확인
 │   ├── test_release_info.py        # 릴리스 버전·CHANGELOG
+│   ├── test_classify_claude.py     # Claude 분류 경로의 완결되지 않은 응답 처리
+│   ├── test_eval_models.py         # 모델 비교 실측 스크립트 (API 호출 없이)
 │   └── test_contract.py            # run.yml의 secrets·inputs 이름 (v1 약속 범위)
 ├── newsletters/                    # 발송된 뉴스레터 아카이브 (자동 커밋됨)
 └── .github/

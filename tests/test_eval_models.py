@@ -50,8 +50,10 @@ def test_unknown_set_means_all_conditions(name):
 
 def test_every_condition_model_has_a_price():
     """단가가 없는 모델은 비용이 0으로 나온다 — 조건표에 나오는 모델은 모두 단가표에 있어야 한다."""
-    models = {spec[k] for table in (E.ALL_STAGE2, E.ALL_STAGE3) for spec in table.values()
+    sets = [E.select_set(n) for n in ("full", "confirm", "stage2", "claude")]
+    models = {spec[k] for x in sets for table in (x.stage2, x.stage3) for spec in table.values()
               for k in ("model", "gemini_model", "gemini_classify_model") if k in spec}
+    assert CLAUDE_56 <= models
     models |= {E.JUDGE_MODEL}
     assert models - set(E.PRICES) == set()
 
@@ -71,8 +73,8 @@ def test_cost_counts_cache_tokens():
 
 def test_claude_56_conditions_set_thinking_explicitly():
     """5.6 모델은 사고를 끌 수 없고 effort 기본값이 medium이다 — 조건이 둘 다 명시해야 한다."""
-    specs = [s for s in E.ALL_STAGE3.values() if s.get("model") in CLAUDE_56]
-    assert specs
+    specs = [s for s in E.select_set("claude").stage3.values() if s.get("model") in CLAUDE_56]
+    assert len(specs) == 2
     for s in specs:
         assert s["classify_thinking"] == "adaptive" and s.get("classify_effort")
 
@@ -264,7 +266,7 @@ def _record_pipeline(monkeypatch, dynamic_fails=False):
     calls: list = []
 
     def collect(config):
-        calls.append(("collect",))
+        calls.append(("collect", (config.get("naver_search") or {}).get("enabled", True)))
         return [_art("가"), _art("나", "국방일보"), _art("라", "조선일보")]
 
     def dynamic(articles, config):
@@ -392,7 +394,22 @@ def _preflight_calls(monkeypatch, stage3, fail_model=None):
 
     monkeypatch.setattr(E, "STAGE3", stage3)
     monkeypatch.setattr(E, "classify", fake)
+    _fake_judge(monkeypatch)
     return seen
+
+
+def _fake_judge(monkeypatch, verdict=None, error=None):
+    """심사 호출을 가짜로 바꾸고 호출 기록을 돌려준다."""
+    calls = []
+
+    def fake(system, shared, tail, schema, started=None):
+        calls.append({"system": system, "shared": shared, "tail": tail, "schema": schema})
+        if error is not None:
+            raise error
+        return (_verdict() if verdict is None else verdict), {"cost_usd": 0.01}
+
+    monkeypatch.setattr(E, "_judge_call", fake)
+    return calls
 
 
 def test_preflight_calls_each_model_once_with_the_condition_settings(monkeypatch):
@@ -437,8 +454,8 @@ def _fake_run(monkeypatch, tmp_path, eval_set, classify_fails=()):
     """main()을 API 없이 끝까지 돌린다. classify_fails: 실패시킬 (모델, 회차) 목록."""
     s = E.select_set(eval_set)
     log = {"stage2": [], "classify": [], "judge": []}
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
-    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    for key in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "NAVER_CLIENT_ID", "NAVER_CLIENT_SECRET"):
+        monkeypatch.setenv(key, "x")
     for name, value in (("SET", s), ("STAGE2", s.stage2), ("STAGE3", s.stage3), ("E2E", s.e2e),
                         ("REPEATS", 2), ("OUT", tmp_path)):
         monkeypatch.setattr(E, name, value)
@@ -561,3 +578,225 @@ def test_stage2_set_judges_against_candidates_before_stage2(monkeypatch, tmp_pat
     assert len(stage3_judged) == 4 and all('"라"' in shared for shared in stage3_judged)  # 2단계 이전 전체 후보 기준
     assert [r["cond"] for r in report["stage3"]] == ["GN-after-flash", "GN-after-hydrogen"]
     assert report["stage3_inputs"] == {"G": 3, "H": 3}
+
+
+# ---------------- 검토에서 나온 보완 ----------------
+
+import yaml  # noqa: E402
+
+FULL_STAGE3 = ["S-off", "S-low", "S-medium", "H-off", "O-medium", "F5-medium", "O5-medium", "GH-medium", "GN-medium",
+               "raw-S-off", "raw-S-medium", "raw-O-medium", "raw-GN-medium"]
+
+
+@pytest.mark.parametrize("name", [None, "", "full", "없는묶음"])
+def test_full_set_keeps_its_thirteen_conditions(name):
+    """새 묶음 때문에 기존 전체 묶음의 조건(=실행 비용)이 늘면 안 된다."""
+    assert list(E.select_set(name).stage3) == FULL_STAGE3
+
+
+def _step_env(workflow: str, run: str) -> dict:
+    doc = yaml.safe_load((E.ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8"))
+    for job in doc["jobs"].values():
+        for step in job["steps"]:
+            if step.get("run") == run:
+                return step.get("env") or {}
+    raise AssertionError(f"{workflow}에 '{run}' 단계가 없다")
+
+
+def test_model_eval_gets_every_secret_the_production_generate_step_gets():
+    """운영 생성 단계가 받는 키를 측정이 받지 못하면(예: 네이버 검색) 운영과 다른 후보로 재게 된다."""
+    prod = {k: v for k, v in _step_env("newsletter.yml", "python -m src.main generate").items() if "secrets." in str(v)}
+    assert {"GEMINI_API_KEY", "NAVER_CLIENT_ID", "NAVER_CLIENT_SECRET"} <= set(prod)
+    got = _step_env("model-eval.yml", "python -m scripts.eval_models")
+    assert {k: got.get(k) for k in prod} == prod
+
+
+def test_missing_collection_keys():
+    assert E.missing_collection_keys({}, {}) == ["NAVER_CLIENT_ID", "NAVER_CLIENT_SECRET"]
+    assert E.missing_collection_keys({}, {"NAVER_CLIENT_ID": "a"}) == ["NAVER_CLIENT_SECRET"]
+    assert E.missing_collection_keys({}, {"NAVER_CLIENT_ID": "a", "NAVER_CLIENT_SECRET": "b"}) == []
+    assert E.missing_collection_keys({"naver_search": {"enabled": False}}, {}) == []  # 운영도 쓰지 않는 설정이면 필요 없다
+
+
+def test_claude_set_stops_before_any_paid_call_without_the_naver_keys(monkeypatch, tmp_path):
+    log = _fake_run(monkeypatch, tmp_path, "claude")
+    monkeypatch.delenv("NAVER_CLIENT_SECRET")
+    checked = []
+    monkeypatch.setattr(E, "preflight", lambda config: checked.append(1))
+    with pytest.raises(SystemExit, match="NAVER_CLIENT_SECRET"):
+        E.main()
+    assert checked == [] and log == {"stage2": [], "classify": [], "judge": []}
+
+
+def test_existing_sets_run_without_the_naver_keys(monkeypatch, tmp_path):
+    _fake_run(monkeypatch, tmp_path, "confirm")
+    monkeypatch.delenv("NAVER_CLIENT_ID")
+    monkeypatch.delenv("NAVER_CLIENT_SECRET")
+    E.main()
+    assert (tmp_path / "report.json").exists()
+
+
+def test_existing_sets_collect_without_naver_search_as_before(monkeypatch):
+    """기존 묶음은 12-12 측정과 같은 후보 풀로 잰다 — 워크플로가 네이버 키를 넘겨도 네이버 검색을 쓰지 않는다."""
+    calls = _record_pipeline(monkeypatch)
+    config = {"naver_search": {"enabled": True, "max_pages": 5}}
+    E.stage2_input(config, NOW, prod=False)
+    assert calls[0] == ("collect", False)
+    assert config["naver_search"]["enabled"] is True  # 넘겨받은 설정은 바꾸지 않는다
+    calls.clear()
+    E.stage2_input(config, NOW, prod=True)
+    assert calls[0] == ("collect", True)
+
+
+def test_report_counts_candidates_from_naver_search(monkeypatch, tmp_path):
+    _fake_run(monkeypatch, tmp_path, "claude")
+    arts = [{**_art("가"), "via": "naver"}, {**_art("나"), "via": "naver"}, _art("다"), _art("라")]
+    monkeypatch.setattr(E, "stage2_input", lambda config, now, prod: (arts, ["어제 실린 기사"]))
+    E.main()
+    report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert report["stage2_input_naver"] == 2
+    assert "네이버 검색 2건" in (tmp_path / "report.md").read_text(encoding="utf-8")
+
+
+# --- 심사가 최근 발송 제목을 본다 ---
+
+def test_judge_gets_recent_titles_and_the_rule_only_when_the_editor_got_them(monkeypatch):
+    seen = _capture_judge_calls(monkeypatch)
+    E.judge_stage3([ARTICLE], {"rulings": [0]}, "요약", {}, "2026-12-25")
+    E.judge_stage3([ARTICLE], {"rulings": [0]}, "요약", {}, "2026-12-25", recent=[])
+    E.judge_stage3([ARTICLE], {"rulings": [0]}, "요약", {}, "2026-12-25", recent=["어제 실린 기사"])
+    (plain_sys, plain_shared, plain_tail), empty, (sys2, shared2, tail2) = seen
+    assert empty == (plain_sys, plain_shared, plain_tail)  # 운영처럼 빈 목록은 없는 것과 같다
+    assert "recently_sent" not in plain_sys and "recently_sent" not in plain_shared
+    assert shared2.startswith(plain_shared) and "recently_sent" in shared2 and "어제 실린 기사" in shared2
+    assert "recently_sent" in sys2 and sys2.replace(E.J3_RECENT_RULE, "") == plain_sys
+    assert tail2 == plain_tail  # 호출마다 달라지는 부분에는 넣지 않는다(캐시)
+
+
+def test_claude_set_judge_sees_recent_titles_and_other_sets_do_not(monkeypatch, tmp_path):
+    log = _fake_run(monkeypatch, tmp_path, "claude")
+    E.main()
+    assert all("어제 실린 기사" in shared for shared, _, _ in log["judge"])
+    log = _fake_run(monkeypatch, tmp_path, "confirm")
+    E.main()
+    assert log["judge"] and not any("recently_sent" in shared for shared, _, _ in log["judge"])
+
+
+# --- 심사 모델 사전 점검, 심사 전 저장, 채점 없는 실행 ---
+
+def test_preflight_calls_the_judge_once_in_the_real_request_shape(monkeypatch):
+    _preflight_calls(monkeypatch, E.select_set("claude").stage3)
+    calls = _fake_judge(monkeypatch)
+    E.preflight({})
+    assert len(calls) == 1 and calls[0]["schema"] is E.J3_SCHEMA and "사전 점검" in calls[0]["shared"]
+
+
+def test_preflight_stops_when_the_judge_call_fails(monkeypatch):
+    _preflight_calls(monkeypatch, E.select_set("claude").stage3)
+    _fake_judge(monkeypatch, error=RuntimeError("404 model not found"))
+    with pytest.raises(SystemExit, match=f"{E.JUDGE_MODEL}.*404"):
+        E.preflight({})
+
+
+def test_preflight_stops_when_the_judge_answer_is_unusable(monkeypatch):
+    _preflight_calls(monkeypatch, E.select_set("claude").stage3)
+    _fake_judge(monkeypatch, verdict={})
+    with pytest.raises(SystemExit, match=E.JUDGE_MODEL):
+        E.preflight({})
+
+
+def test_judge_verdict_is_empty_when_a_required_key_is_missing():
+    msg = _msg("end_turn", '{"overall_score": 7}')
+    assert E.judge_verdict(msg, required=("overall_score", "notes")) == {}
+    assert E.judge_verdict(msg, required=("overall_score",)) == {"overall_score": 7}
+    assert E.judge_verdict(_msg("end_turn", "[1, 2]"), required=("overall_score",)) == {}  # 객체가 아닌 응답
+
+
+def test_judge_call_checks_the_schema_required_keys(monkeypatch):
+    usage = SimpleNamespace(input_tokens=1, output_tokens=1, cache_creation_input_tokens=0, cache_read_input_tokens=0)
+    msg = SimpleNamespace(stop_reason="end_turn", usage=usage, content=[SimpleNamespace(type="text", text='{"a": 1}')])
+    client = SimpleNamespace(messages=SimpleNamespace(stream=lambda **kw: _FakeStream(iter(()), msg)))
+    monkeypatch.setattr(E.anthropic, "Anthropic", lambda: client)
+    assert E._judge_call("sys", "후보", "결과", {"type": "object", "required": ["a", "b"]})[0] == {}
+    assert E._judge_call("sys", "후보", "결과", {"type": "object", "required": ["a"]})[0] == {"a": 1}
+
+
+def test_stage3_results_are_saved_before_judging_and_no_scored_run_is_a_failure(monkeypatch, tmp_path):
+    _fake_run(monkeypatch, tmp_path, "claude")
+    on_disk = []
+
+    def judge_call(system, shared, tail, schema, started=None):
+        on_disk.append((tmp_path / "stage3_raw.json").exists() and (tmp_path / "newsletter_S56-high_1.txt").exists())
+        raise RuntimeError("529 overloaded")
+
+    monkeypatch.setattr(E, "_judge_call", judge_call)
+    with pytest.raises(SystemExit, match="채점된 실행이 없"):
+        E.main()
+    assert len(on_disk) == 6 and all(on_disk)  # 심사가 시작되기 전에 3단계 결과가 남아 있다
+    raw = json.loads((tmp_path / "stage3_raw.json").read_text(encoding="utf-8"))
+    assert len(raw) == 6 and all(r["sections_ids"] and "_sections" not in r for r in raw)
+    report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))  # 보고서는 남긴다
+    assert len(report["unscored_runs"]) == 6 and all(r["ok"] == 0 for r in report["stage3"])
+
+
+def test_one_failed_judge_call_leaves_only_that_run_unscored_in_the_report(monkeypatch, tmp_path):
+    _fake_run(monkeypatch, tmp_path, "claude")
+    working = E._judge_call
+    count = {"n": 0}
+    lock = threading.Lock()
+
+    def flaky(system, shared, tail, schema, started=None):
+        with lock:
+            count["n"] += 1
+            fail = count["n"] == 3
+        if fail:
+            raise RuntimeError("529 overloaded")
+        return working(system, shared, tail, schema, started)
+
+    monkeypatch.setattr(E, "_judge_call", flaky)
+    E.main()
+    report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert len(report["unscored_runs"]) == 1 and sorted(r["ok"] for r in report["stage3"]) == [1, 2, 2]
+    assert "심사가 실패해 채점되지 않은 실행 1건" in (tmp_path / "report.md").read_text(encoding="utf-8")
+
+
+# --- 먼저 보낸 심사 호출이 응답 전에 실패했을 때 ---
+
+def test_run_judges_sends_the_next_one_first_when_the_head_ends_before_its_response_starts():
+    """먼저 보낸 호출이 캐시를 쓰지 못하고 끝났는데 나머지를 한꺼번에 보내면 모두가 캐시 쓰기 값을 낸다."""
+    events = []
+    gate = threading.Event()
+
+    def dead(started):
+        events.append("dead")
+        return "x"
+
+    def second(started):
+        assert started is not None
+        events.append("second-start")
+        gate.wait(2)
+        events.append("second-signal")
+        started.set()
+        return "b"
+
+    def third(started):
+        assert started is None
+        events.append("third-start")
+        return "c"
+
+    threading.Timer(0.2, gate.set).start()
+    assert E.run_judges([("k", dead), ("k", second), ("k", third)]) == ["x", "b", "c"]
+    assert events == ["dead", "second-start", "second-signal", "third-start"]
+
+
+def test_run_judges_gives_up_going_first_after_three_tries():
+    got = []
+
+    def job(name):
+        def run(started):
+            got.append((name, started is not None))
+            return name
+        return run
+
+    assert E.run_judges([("k", job(n)) for n in "abcde"]) == list("abcde")
+    assert sorted(got) == [("a", True), ("b", True), ("c", True), ("d", False), ("e", False)]

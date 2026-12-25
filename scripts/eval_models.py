@@ -94,9 +94,12 @@ ALL_STAGE3 = {
     "raw-S-medium": {"input": "raw", "classify_provider": "anthropic", "model": "claude-sonnet-5-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
     "raw-O-medium": {"input": "raw", "classify_provider": "anthropic", "model": "claude-opus-5-5", "classify_thinking": "adaptive", "classify_effort": "medium", "classify_max_tokens": 32000},
     "raw-GN-medium": {"input": "raw", "classify_provider": "gemini", "gemini_classify_model": "gemini-4-neon", "gemini_classify_thinking_level": "MEDIUM"},
-    # Claude 5.6 후보(2026-12-25 사용자 지시): 사고를 끌 수 없고 effort 기본값이 medium이라 둘 다 명시한다
-    "O56-high": {"input": "G", "model": "claude-opus-5-6", **_CLAUDE_56},
-    "S56-high": {"input": "G", "model": "claude-sonnet-5-6", **_CLAUDE_56},
+}
+# Claude 5.6 후보(2026-12-25 사용자 지시): 사고를 끌 수 없고 effort 기본값이 medium이라 둘 다 명시한다.
+# 묶음 claude만 쓴다 — 전체 묶음(full)에 넣으면 그 묶음의 조건과 비용이 달라진다.
+CLAUDE_STAGE3 = {
+    "O56-high": {"input": "H", "model": "claude-opus-5-6", **_CLAUDE_56},
+    "S56-high": {"input": "H", "model": "claude-sonnet-5-6", **_CLAUDE_56},
 }
 
 
@@ -127,7 +130,7 @@ def select_set(name: str | None) -> EvalSet:
         # 현행 Neon 대 Claude Opus 5.6·Sonnet 5.6(2026-12-25 사용자 지시). 질문이 3단계 모델이므로 2단계는
         # 운영 모델(hydrogen)로 1회만 돌려 세 조건이 같은 후보를 쓰고, 2단계 판정은 채점하지 않는다.
         return EvalSet({"G-hydrogen": ALL_STAGE2["G-hydrogen"]},
-                       {k: {**ALL_STAGE3[k], "input": "H"} for k in ("GN-medium", "O56-high", "S56-high")},
+                       {"GN-medium": {**ALL_STAGE3["GN-medium"], "input": "H"}, **CLAUDE_STAGE3},
                        judge_stage2=False, stage2_once=True, prod_input=True)
     return EvalSet(dict(ALL_STAGE2), dict(ALL_STAGE3))
 
@@ -169,15 +172,19 @@ def judge_request(system: str, shared: str, tail: str, schema: dict) -> dict:
     }
 
 
-def judge_verdict(msg) -> dict:
-    """심사 응답의 채점 결과. 끝까지 오지 않았거나(거부·출력 한도·스키마 불일치) 읽을 수 없으면 빈 dict."""
+def judge_verdict(msg, required=()) -> dict:
+    """심사 응답의 채점 결과. 끝까지 오지 않았거나(거부·출력 한도·스키마 불일치) 읽을 수 없거나
+    필수 항목(required)이 빠졌으면 빈 dict — 보고서가 빠진 항목을 읽다 멈추지 않게 한다."""
     if msg.stop_reason != "end_turn":
         return {}
     texts = [b.text for b in msg.content if getattr(b, "type", None) == "text"]
     try:
-        return json.loads(texts[-1]) if texts else {}
+        verdict = json.loads(texts[-1]) if texts else {}
     except ValueError:
         return {}
+    if not isinstance(verdict, dict) or any(k not in verdict for k in required):
+        return {}
+    return verdict
 
 
 def _judge_call(system: str, shared: str, tail: str, schema: dict,
@@ -195,14 +202,19 @@ def _judge_call(system: str, shared: str, tail: str, schema: dict,
     meta = {"stop_reason": msg.stop_reason, "input_tokens": u.input_tokens, "output_tokens": u.output_tokens,
             "cache_write_tokens": written, "cache_read_tokens": read,
             "cost_usd": cost(JUDGE_MODEL, u.input_tokens, u.output_tokens, written, read)}
-    return judge_verdict(msg), meta
+    return judge_verdict(msg, schema.get("required", ())), meta
+
+
+HEAD_TRIES = 3  # 먼저 보내 보는 횟수(먼저 보낸 호출이 응답 전에 끝났을 때)
 
 
 def run_judges(jobs: list, workers: int = 10) -> list:
     """심사 작업 (캐시 키, 함수(started)) 목록을 실행한다. 결과는 jobs 순서.
 
     동시에 보낸 요청은 서로가 쓰는 캐시를 읽지 못한다. 그래서 캐시 키(= 요청 앞부분)가 같은 묶음마다 하나를
-    먼저 보내고, 그 응답이 흘러나오기 시작한 뒤(또는 그 작업이 끝난 뒤) 나머지를 보낸다.
+    먼저 보내고, 그 응답이 흘러나오기 시작한 뒤 나머지를 보낸다. 먼저 보낸 호출이 응답을 시작하지 못하고
+    끝나면(오류 등) 캐시가 쓰이지 않은 것이므로 다음 호출을 대신 먼저 보낸다 — 그대로 나머지를 한꺼번에
+    보내면 모두가 캐시 쓰기 값(입력의 1.25배)을 낸다. HEAD_TRIES번까지 해 보고 나머지를 보낸다.
     """
     results: list = [None] * len(jobs)
     groups: dict[str, list[int]] = {}
@@ -210,20 +222,23 @@ def run_judges(jobs: list, workers: int = 10) -> list:
         groups.setdefault(key, []).append(i)
 
     def run_group(idxs: list[int]) -> None:
-        started = threading.Event()
-
-        def first():
-            try:
-                return jobs[idxs[0]][1](started)
-            finally:
-                started.set()  # 먼저 보낸 호출이 알리지 못하고 끝나도 나머지를 막지 않는다
-
         with ThreadPoolExecutor(max_workers=min(len(idxs), workers)) as ex:
-            head = ex.submit(first)
-            started.wait()
-            rest = [ex.submit(jobs[i][1], None) for i in idxs[1:]]
-            for i, f in zip(idxs, [head, *rest]):
-                results[i] = f.result()
+            futures = {}
+            rest = list(idxs)
+            for _ in range(HEAD_TRIES):
+                if not rest:
+                    break
+                i = rest.pop(0)
+                started = threading.Event()
+                futures[i] = ex.submit(jobs[i][1], started)
+                while not started.wait(0.05) and not futures[i].done():
+                    pass
+                if started.is_set():
+                    break
+            for i in rest:
+                futures[i] = ex.submit(jobs[i][1], None)
+            for i in idxs:
+                results[i] = futures[i].result()
 
     if groups:
         with ThreadPoolExecutor(max_workers=len(groups)) as ex:
@@ -273,7 +288,7 @@ J3_SYSTEM = """당신은 국방·법무 일간 뉴스 브리핑의 편집 품질
 - 독자와 무관한 기사(연예, 스포츠, 단순 시황, 광고성, 지역 단신 등)는 뺀다.
 - 본문상 과거 사건을 새 진전 없이 재보도한 기사는 뺀다(배경 설명·후속 진전은 과거 기사 아님).
 - {limits} 섹션 안은 중요도 순.
-- daily_summary는 가장 중요한 흐름을 130자 이내 한 문장으로, 사실에 맞게.
+- daily_summary는 가장 중요한 흐름을 130자 이내 한 문장으로, 사실에 맞게.{recent_rule}
 
 [채점 항목]
 - residual_duplicate_pairs: 선정된 기사 중 같은 사건을 다룬 id 쌍
@@ -285,6 +300,15 @@ J3_SYSTEM = """당신은 국방·법무 일간 뉴스 브리핑의 편집 품질
 - summary_score: 요약 품질 1~5
 - overall_score: 편집 결과 전체 품질 1~10
 - notes: 판단 근거 요약(3문장 이내)"""
+
+# 편집자가 최근 발송 제목을 받은 측정에서만 붙는 규칙(src/classify.py 규칙 5). 심사가 이 목록을 모르면
+# 규칙대로 뺀 기사를 중요 누락으로 세고, 규칙을 어긴 선정은 세지 못한다.
+J3_RECENT_RULE = (
+    "\n- 후보 목록 뒤에 recently_sent(최근 발송본에 이미 실린 기사 제목)가 있다. 편집자도 같은 목록을 받았다. "
+    "그와 같은 사건을 다룬 기사는 새로운 진전(기소·선고·결정·발표·인사 확정 등 상태 변화)이 없으면 빼는 것이 맞다 — "
+    "선정됐으면 stale_selected_ids에 넣고, 빠졌으면 important_omitted_ids에 넣지 않는다. "
+    "같은 사건의 다음 단계(예: 어제 '영장 청구' → 오늘 '구속')는 새 진전이므로 과거 기사가 아니다."
+)
 
 J2_SCHEMA = {
     "type": "object",
@@ -310,17 +334,22 @@ J2_SYSTEM = """당신은 뉴스 중복·과거 기사 판정의 심사관이다.
 - notes: 판단 근거 요약(3문장 이내)"""
 
 
-def _shared(cands: list[dict], today: str) -> str:
-    """심사 호출들이 함께 쓰는 앞부분(오늘 날짜·후보 목록)."""
-    return f"오늘 날짜(KST): {today}\n\n후보 기사 목록:\n{json.dumps(payload(cands), ensure_ascii=False)}"
+def _shared(cands: list[dict], today: str, recent: list[str] | None = None) -> str:
+    """심사 호출들이 함께 쓰는 앞부분(오늘 날짜·후보 목록, 있으면 최근 발송 제목)."""
+    text = f"오늘 날짜(KST): {today}\n\n후보 기사 목록:\n{json.dumps(payload(cands), ensure_ascii=False)}"
+    if recent:
+        text += f"\n\nrecently_sent(최근 발송본에 이미 실린 기사 제목):\n{json.dumps(recent, ensure_ascii=False)}"
+    return text
 
 
 def judge_stage3(cands: list[dict], sections_ids: dict, summary: str, limits: dict, today: str,
-                 started: threading.Event | None = None) -> tuple[dict, dict]:
-    system = J3_SYSTEM.format(section_desc=SECTION_DESC, limits=_limits_rule(limits))
+                 started: threading.Event | None = None, recent: list[str] | None = None) -> tuple[dict, dict]:
+    """recent: 편집자(3단계)가 받은 최근 발송 제목. 받았으면 심사에게도 같은 목록과 규칙을 준다(운영처럼 빈 목록은 생략)."""
+    system = J3_SYSTEM.format(section_desc=SECTION_DESC, limits=_limits_rule(limits),
+                              recent_rule=J3_RECENT_RULE if recent else "")
     tail = (f"\n\n편집 결과(섹션별 id, 중요도 순):\n{json.dumps(sections_ids, ensure_ascii=False)}\n\n"
             f"daily_summary: {summary}")
-    return _judge_call(system, _shared(cands, today), tail, J3_SCHEMA, started)
+    return _judge_call(system, _shared(cands, today, recent), tail, J3_SCHEMA, started)
 
 
 def judge_stage2(cands: list[dict], groups: list, stale: list, today: str,
@@ -331,19 +360,34 @@ def judge_stage2(cands: list[dict], groups: list, stale: list, today: str,
 
 # ---------------- 실행 ----------------
 
+def missing_collection_keys(config: dict, env=None) -> list[str]:
+    """운영과 같은 후보를 모으는 데 필요한데 없는 키 이름.
+
+    네이버 검색은 키가 없으면 오류 없이 건너뛴다(운영 발송본 링크의 대부분이 이 경로에서 온다). 키 없이 돌리면
+    운영과 다른 후보로 재고도 보고서에는 드러나지 않으므로 운영 입력 묶음은 시작 전에 확인한다.
+    """
+    env = os.environ if env is None else env
+    if (config.get("naver_search") or {}).get("enabled", True) is False:
+        return []
+    return [k for k in ("NAVER_CLIENT_ID", "NAVER_CLIENT_SECRET") if not env.get(k)]
+
+
 def stage2_input(config: dict, now: datetime, prod: bool) -> tuple[list[dict], list[str] | None]:
     """2단계 입력 후보와, 3단계에 넘길 최근 발송 제목.
 
-    prod=False(기존 묶음): 수집 → 1차 중복 제거 → 본문 복원. 최근 발송 제목은 넘기지 않는다(None).
+    prod=False(기존 묶음): 수집(네이버 검색 제외) → 1차 중복 제거 → 본문 복원. 최근 발송 제목은 넘기지 않는다(None).
     prod=True: 운영(src/main.py generate)과 같은 순서로 만든다 — 2차 동적 검색, 보충 매체 분리, 기발송 제외,
     분류 전 발행일 재검증. 운영 순서가 바뀌면 여기도 함께 고친다. 전문 블로그 글은 넣지 않는다(분류 뒤
     블로그마다 1건으로 따로 맞추는 대상).
     """
-    articles = collect_all(config)
     if not prod:
-        pre2 = dedupe(articles, config)
+        # 기존 묶음은 2026-12-12 측정과 같은 후보 풀로 잰다 — 그때처럼 네이버 검색 없이 모은다
+        # (워크플로가 운영 입력 묶음을 위해 네이버 키를 넘기더라도 후보 수와 비용이 달라지지 않게).
+        config = {**config, "naver_search": {**(config.get("naver_search") or {}), "enabled": False}}
+        pre2 = dedupe(collect_all(config), config)
         resolve_links(pre2)
         return pre2, None
+    articles = collect_all(config)
     try:
         articles = articles + expand_dynamic(articles, config)
     except Exception as e:  # 운영과 같이 실패해도 계속한다
@@ -435,7 +479,7 @@ def _cond_model(cfg: dict) -> tuple[str, str]:
 
 
 def preflight(config: dict) -> None:
-    """수집·심사 비용을 쓰기 전에, 조건에 나오는 모델마다 한 번씩 작은 입력으로 실제 분류를 불러 본다.
+    """수집·심사 비용을 쓰기 전에, 조건에 나오는 모델마다 한 번씩 작은 입력으로 실제 분류를, 심사 모델로 실제 채점을 불러 본다.
 
     모델 접근 권한·요청 형식 오류를 수집(10분 이상) 전에 잡는다. 같은 모델을 쓰는 조건이 여럿이면 그중
     첫 조건의 설정으로 부른다.
@@ -456,6 +500,16 @@ def preflight(config: dict) -> None:
             raise SystemExit(f"사전 점검 실패({key[1]}, 조건 {name}) — 측정 중단: {e}")
         log.info("사전 점검 통과: %s (조건 %s), 입력 %s/출력 %s 토큰",
                  key[1], name, stats.get("input_tokens"), stats.get("output_tokens"))
+    # 심사 모델도 실제 요청 형식으로 한 번 불러 본다 — 심사가 막히면 3단계 비용을 다 쓴 뒤에야 드러난다
+    try:
+        verdict, meta = judge_stage3(dummy, {SECTION_KEYS[0]: [0]}, "사전 점검용 요약",
+                                     config.get("section_limits") or {}, datetime.now(KST).strftime("%Y-%m-%d"))
+    except Exception as e:
+        raise SystemExit(f"사전 점검 실패(심사 모델 {JUDGE_MODEL}) — 측정 중단: {e}")
+    if not verdict:
+        raise SystemExit(f"사전 점검 실패(심사 모델 {JUDGE_MODEL}) — 측정 중단: "
+                         f"채점 응답을 읽을 수 없음(stop_reason={meta.get('stop_reason')})")
+    log.info("사전 점검 통과: 심사 모델 %s", JUDGE_MODEL)
 
 
 def jaccard(a: list, b: list) -> float:
@@ -489,6 +543,10 @@ def main() -> None:
     config = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
     # 측정에서는 대체 경로를 끈다: Gemini 조건이 Claude로 대체되면 그 조건은 측정되지 않은 것이다.
     config["classify_fallback"] = False
+    if SET.prod_input:
+        missing = missing_collection_keys(config)
+        if missing:
+            raise SystemExit(f"{', '.join(missing)} 미설정 — 네이버 검색이 빠져 운영과 같은 후보를 모을 수 없다. 측정 불가")
     preflight(config)
     now = datetime.now(KST)
     today = now.strftime("%Y-%m-%d")
@@ -499,7 +557,8 @@ def main() -> None:
     pre2, recent = stage2_input(config, now, SET.prod_input)
     (OUT / "candidates_stage2_input.json").write_text(
         json.dumps(payload(pre2), ensure_ascii=False, indent=1), encoding="utf-8")
-    log.info("2단계 입력 후보 %d건", len(pre2))
+    from_naver = sum(1 for a in pre2 if a.get("via") == "naver")
+    log.info("2단계 입력 후보 %d건(네이버 검색 %d건)", len(pre2), from_naver)
     for i, a in enumerate(pre2):  # 2단계 이전 위치를 기사에 새겨 둔다(링크가 겹쳐도 원래 후보로 되돌리기 위함)
         a["_eval_idx"] = i
 
@@ -523,6 +582,13 @@ def main() -> None:
         s3 = list(ex.map(lambda t: run_stage3(t[0], inputs[STAGE3[t[0]]["input"]], config, t[1], recent),
                          [(n, r) for n in STAGE3 for r in range(1, REPEATS + 1)]))
 
+    # 3단계 결과와 조판본(사람 검토용)은 심사 전에 남긴다 — 심사 도중 실행이 죽어도 비용을 치른 결과가 사라지지 않게.
+    for r in s3:
+        if "_sections" in r:
+            (OUT / f"newsletter_{r['cond']}_{r['rep']}.txt").write_text(
+                format_newsletter(r.pop("_sections"), config, now), encoding="utf-8")
+    (OUT / "stage3_raw.json").write_text(json.dumps(s3, ensure_ascii=False, indent=1), encoding="utf-8")
+
     # 심사 전 차단: 대체된 실행이 있거나 한 조건이 전부 실패했으면 심사 비용을 쓰지 않고 멈춘다.
     reasons = abort_reasons(s3, STAGE3)
     if reasons:
@@ -542,7 +608,7 @@ def main() -> None:
         else:
             ids, src = r["sections_ids"], inputs[kind]
         return f"j3:{id(src)}", lambda started: judged(
-            r, lambda: judge_stage3(src, ids, r["summary"], limits, today, started))
+            r, lambda: judge_stage3(src, ids, r["summary"], limits, today, started, recent))
 
     def j2_job(r):
         st = r["stats"]
@@ -554,11 +620,6 @@ def main() -> None:
         jobs += [j2_job(r) for r in s2 if "error" not in r["stats"]]
     run_judges(jobs)
 
-    # 조판본 저장(사람 검토용)
-    for r in s3:
-        if "_sections" in r:
-            (OUT / f"newsletter_{r['cond']}_{r['rep']}.txt").write_text(
-                format_newsletter(r.pop("_sections"), config, now), encoding="utf-8")
     for r in s2:
         r.pop("kept_articles", None)
 
@@ -626,7 +687,7 @@ def main() -> None:
     unscored = [f"{r['cond']}#{r['rep']}" for r in s3 if "selected" in r and not r.get("judge")]
     report = {"date": today, "eval_set": eval_set, "repeats": REPEATS,
               "judge_model": JUDGE_MODEL, "judge_effort": JUDGE_EFFORT,
-              "stage2_input": len(pre2),
+              "stage2_input": len(pre2), "stage2_input_naver": from_naver,
               "stage3_input": next((len(v) for k, v in inputs.items() if k != "raw"), len(pre2)),
               "stage3_inputs": {k: len(v) for k, v in inputs.items()},
               "ref": ref_name, "judge_cost_usd": judge_cost,
@@ -637,7 +698,7 @@ def main() -> None:
 
     kinds = {"G": "G-flash #1 결과", "H": "G-hydrogen #1 결과", "raw": "2단계 생략"}
     lines = [f"# 모델 비교 실측 {today} (묶음 {eval_set}, 반복 {REPEATS}회, 심사 {JUDGE_MODEL}/{JUDGE_EFFORT})", "",
-             f"2단계 입력 {len(pre2)}건, 3단계 입력 "
+             f"2단계 입력 {len(pre2)}건(네이버 검색 {from_naver}건), 3단계 입력 "
              + " / ".join(f"{k}={len(v)}건({kinds[k]})" for k, v in inputs.items())
              + ("(3단계 심사는 2단계 이전 전체 후보 기준)" if E2E else "") + ". "
              + f"심사 비용 ${judge_cost}(캐시 쓰기 {cache_write:,} · 읽기 {cache_read:,} 토큰). "
@@ -645,7 +706,7 @@ def main() -> None:
              + "판정오류합은 그 다섯을 실행별로 더한 값의 평균.", ""]
     if SET.prod_input:
         lines += ["입력은 운영과 같은 순서(2차 동적 검색·보충 매체 분리·기발송 제외·분류 전 발행일 재검증)로 만들었고, "
-                  "3단계에 최근 발송 제목을 넘겼다.", ""]
+                  "3단계와 심사에 최근 발송 제목을 넘겼다.", ""]
     if failed_runs:
         lines += [f"실패한 실행 {len(failed_runs)}건(채점에서 제외): " + "; ".join(failed_runs), ""]
     if unscored:
@@ -672,6 +733,8 @@ def main() -> None:
         lines.append("| " + " | ".join(str(_cell(c)) for c in cells) + " |")
     (OUT / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
+    if not any(r["ok"] for r in rows3):
+        raise SystemExit("채점된 실행이 없음 — 심사 호출이 모두 실패했다(report.json의 raw_stage3[].judge_meta 참고)")
 
 
 if __name__ == "__main__":
