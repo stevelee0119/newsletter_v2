@@ -109,6 +109,32 @@ def _write_trace(stages: list[tuple[str, list[dict]]]) -> None:
     (OUT_DIR / "trace.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
+def fallback_annotation(stats: dict) -> str | None:
+    """분류 모델이 대체됐으면 GitHub Actions 실행 페이지에 경고로 뜨는 명령 한 줄, 아니면 None.
+
+    메시지의 %·줄바꿈은 Actions 명령 규칙대로 바꿔 한 줄을 유지한다(사유에는 API 오류 본문이 그대로 들어온다).
+    """
+    origin = stats.get("fallback_from")
+    if not origin:
+        return None
+    message = f"{origin} 실패로 {stats.get('model') or '다른 모델'}로 대체 — {stats.get('fallback_reason') or '사유 미상'}"
+    message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return f"::warning title=분류 모델 대체::{message}"
+
+
+def _report_classification(stats: dict) -> None:
+    """분류에 실제로 쓴 모델을 로그에 남기고, 대체됐으면 경고로 드러낸다(조용히 다른 모델로 계속 돌지 않게)."""
+    log.info("3단계 분류 모델: %s (%s%s)", stats.get("model"), stats.get("provider"),
+             f", 보낸 횟수 {stats['attempts']}" if stats.get("attempts") else "")
+    notice = fallback_annotation(stats)
+    if notice is None:
+        return
+    log.warning("분류 모델 대체: %s 실패로 %s 사용 — %s", stats.get("fallback_from"), stats.get("model"),
+                stats.get("fallback_reason"))
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print(notice, flush=True)
+
+
 def generate(force: bool = False) -> bool:
     """뉴스레터 생성. 이미 당일분이 있고 force=False이면 스킵."""
     now = datetime.now(KST)
@@ -181,7 +207,9 @@ def generate(force: bool = False) -> bool:
     candidates = gemini_content_dedupe(candidates, config) + expert_posts
     stages.append(("3단계 분류 탈락", candidates))
     recent = _recent_titles(archive.name, int(config.get("history_context_days", 2)))
-    sections = classify(candidates, config, recent_titles=recent)
+    classify_stats: dict = {}
+    sections = classify(candidates, config, stats=classify_stats, recent_titles=recent)
+    _report_classification(classify_stats)
 
     selected = [a for arts in sections.values() for a in arts]
     log.info("최종 선정: %d건", len(selected))
