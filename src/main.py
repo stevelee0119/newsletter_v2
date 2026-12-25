@@ -178,8 +178,7 @@ def generate(force: bool = False) -> bool:
     candidates = gemini_content_dedupe(candidates, config) + expert_posts
     stages.append(("3단계 분류 탈락", candidates))
     recent = _recent_titles(archive.name, int(config.get("history_context_days", 2)))
-    # daily_summary는 현재 발송본에 쓰지 않음
-    sections, _daily_summary = classify(candidates, config, recent_titles=recent)
+    sections = classify(candidates, config, recent_titles=recent)
 
     selected = [a for arts in sections.values() for a in arts]
     log.info("최종 선정: %d건", len(selected))

@@ -109,12 +109,12 @@ def _capture_judge_calls(monkeypatch):
 
 def test_judge_stage3_shared_prefix_is_identical_across_results(monkeypatch):
     seen = _capture_judge_calls(monkeypatch)
-    E.judge_stage3([ARTICLE], {"law_general": [0]}, "요약 A", {}, "2026-12-25")
-    E.judge_stage3([ARTICLE], {"rulings": [0]}, "요약 B", {}, "2026-12-25")
+    E.judge_stage3([ARTICLE], {"law_general": [0]}, {}, "2026-12-25")
+    E.judge_stage3([ARTICLE], {"rulings": [0]}, {}, "2026-12-25")
     (sys1, shared1, tail1), (sys2, shared2, tail2) = seen
     assert sys1 == sys2 and shared1 == shared2 and tail1 != tail2
     assert "2026-12-25" in shared1 and "군사법원 판결" in shared1
-    assert "요약 A" in tail1 and "law_general" in tail1 and "요약 A" not in shared1
+    assert "law_general" in tail1 and "law_general" not in shared1 and "daily_summary" not in tail1
 
 
 def test_judge_stage2_shares_the_candidate_list(monkeypatch):
@@ -372,7 +372,7 @@ def test_abort_only_when_a_condition_has_no_successful_run():
 def _verdict(dup=0, stale=0, irrelevant=0, misplaced=0, omitted=0, score=7):
     return {"residual_duplicate_pairs": [[0, 1]] * dup, "stale_selected_ids": [0] * stale,
             "irrelevant_selected_ids": [0] * irrelevant, "misplaced": [{"id": 0, "better_section": "rulings"}] * misplaced,
-            "important_omitted_ids": [0] * omitted, "summary_factual": True, "summary_score": 4,
+            "important_omitted_ids": [0] * omitted,
             "overall_score": score, "notes": ""}
 
 
@@ -438,14 +438,14 @@ def test_run_stage3_passes_recent_titles(monkeypatch):
 
     def fake(cands, cfg, stats=None, recent_titles=None):
         got.update(recent=recent_titles, cfg=cfg)
-        return {"law_general": [cands[0]]}, "요약"
+        return {"law_general": [cands[0]]}
 
     monkeypatch.setattr(E, "STAGE3", {"X": {"input": "H", "classify_provider": "gemini", "gemini_classify_model": "gemini-4-neon"}})
     monkeypatch.setattr(E, "classify", fake)
     art = _art("가")
     r = E.run_stage3("X", [art], {}, 1, recent=["어제 실린 기사"])
     assert got["recent"] == ["어제 실린 기사"] and "input" not in got["cfg"]
-    assert r["sections_ids"] == {"law_general": [0]} and r["selected"] == [art["link"]]
+    assert r["sections_ids"] == {"law_general": [0]} and r["selected"] == [art["link"]] and "summary" not in r
 
 
 # ---------------- 전체 흐름(모든 외부 호출을 가짜로) ----------------
@@ -482,7 +482,7 @@ def _fake_run(monkeypatch, tmp_path, eval_set, classify_fails=()):
         stats.update(model=model, input_tokens=1000, output_tokens=100, latency_s=2.0)
         if (model, n) in classify_fails or (model, "all") in classify_fails:
             raise RuntimeError("stop_reason=refusal")
-        return {"law_general": [cands[0]], "rulings": [cands[1]]}, "요약"
+        return {"law_general": [cands[0]], "rulings": [cands[1]]}
 
     def judge_call(system, shared, tail, schema, started=None):
         log["judge"].append((shared, tail, started is not None))
@@ -574,7 +574,7 @@ def test_stage2_set_judges_against_candidates_before_stage2(monkeypatch, tmp_pat
     E.main()
     report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
     assert sorted(log["stage2"]) == ["gemini-3.8-flash"] * 2 + ["gemini-4-hydrogen"] * 2
-    stage3_judged = [shared for shared, tail, _ in log["judge"] if "daily_summary" in tail]
+    stage3_judged = [shared for shared, tail, _ in log["judge"] if "편집 결과" in tail]
     assert len(stage3_judged) == 4 and all('"라"' in shared for shared in stage3_judged)  # 2단계 이전 전체 후보 기준
     assert [r["cond"] for r in report["stage3"]] == ["GN-after-flash", "GN-after-hydrogen"]
     assert report["stage3_inputs"] == {"G": 3, "H": 3}
@@ -662,9 +662,9 @@ def test_report_counts_candidates_from_naver_search(monkeypatch, tmp_path):
 
 def test_judge_gets_recent_titles_and_the_rule_only_when_the_editor_got_them(monkeypatch):
     seen = _capture_judge_calls(monkeypatch)
-    E.judge_stage3([ARTICLE], {"rulings": [0]}, "요약", {}, "2026-12-25")
-    E.judge_stage3([ARTICLE], {"rulings": [0]}, "요약", {}, "2026-12-25", recent=[])
-    E.judge_stage3([ARTICLE], {"rulings": [0]}, "요약", {}, "2026-12-25", recent=["어제 실린 기사"])
+    E.judge_stage3([ARTICLE], {"rulings": [0]}, {}, "2026-12-25")
+    E.judge_stage3([ARTICLE], {"rulings": [0]}, {}, "2026-12-25", recent=[])
+    E.judge_stage3([ARTICLE], {"rulings": [0]}, {}, "2026-12-25", recent=["어제 실린 기사"])
     (plain_sys, plain_shared, plain_tail), empty, (sys2, shared2, tail2) = seen
     assert empty == (plain_sys, plain_shared, plain_tail)  # 운영처럼 빈 목록은 없는 것과 같다
     assert "recently_sent" not in plain_sys and "recently_sent" not in plain_shared
@@ -800,3 +800,29 @@ def test_run_judges_gives_up_going_first_after_three_tries():
 
     assert E.run_judges([("k", job(n)) for n in "abcde"]) == list("abcde")
     assert sorted(got) == [("a", True), ("b", True), ("c", True), ("d", False), ("e", False)]
+
+
+# ---------------- 한 줄 요약 제거(2026-12-25 사용자 지시) ----------------
+
+def test_judge_is_not_asked_about_a_summary():
+    """3단계가 요약을 만들지 않으므로 심사도 요약을 받지 않고 채점하지 않는다."""
+    assert not {"summary_factual", "summary_score"} & set(E.J3_SCHEMA["properties"])
+    assert not {"summary_factual", "summary_score"} & set(E.J3_SCHEMA["required"])
+    system = E.J3_SYSTEM.format(section_desc="", limits="", recent_rule=E.J3_RECENT_RULE)
+    assert "daily_summary" not in system and "summary_" not in system
+    assert E.J3_RECENT_RULE in system  # 최근 발송 규칙은 그대로 붙는다
+
+
+def test_report_has_no_summary_column(monkeypatch, tmp_path):
+    log = _fake_run(monkeypatch, tmp_path, "claude")
+    E.main()
+    report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert all("daily_summary" not in tail for _, tail, _ in log["judge"])
+    assert all("summary" not in r for r in report["raw_stage3"])
+    assert all(not {"summary_score", "summary_factual"} & set(r) for r in report["stage3"])
+    text = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "요약(5)" not in text and "## 3단계 분류\n" in text
+    header = next(line for line in text.splitlines() if line.startswith("| 조건 | 입력 |"))
+    rows = [line for line in text.splitlines() if line.startswith("| GN-medium |") or line.startswith("| O56-high |")]
+    assert rows and all(line.count("|") == header.count("|") for line in rows)  # 머리와 행의 칸 수가 같다
+

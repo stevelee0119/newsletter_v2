@@ -1,6 +1,6 @@
 """AI 모델 비교 실측(발송 없음).
 
-같은 날 수집한 후보 목록 하나로 2단계(Gemini 중복·과거 기사 필터)와 3단계(분류·요약, Gemini·Claude)를
+같은 날 수집한 후보 목록 하나로 2단계(Gemini 중복·과거 기사 필터)와 3단계(분류, Gemini·Claude)를
 조건별로 실행하고, 상위 모델(심사 모델)이 결과를 모델명 없이 채점한다. 발송·커밋을 하지 않으며
 산출물은 out/eval/ 에만 쓴다.
 
@@ -266,13 +266,11 @@ J3_SCHEMA = {
             "id": {"type": "integer"}, "better_section": {"type": "string"}},
             "required": ["id", "better_section"], "additionalProperties": False}},
         "important_omitted_ids": {"type": "array", "items": {"type": "integer"}},
-        "summary_factual": {"type": "boolean"},
-        "summary_score": {"type": "integer"},
         "overall_score": {"type": "integer"},
         "notes": {"type": "string"},
     },
     "required": ["residual_duplicate_pairs", "stale_selected_ids", "irrelevant_selected_ids", "misplaced",
-                 "important_omitted_ids", "summary_factual", "summary_score", "overall_score", "notes"],
+                 "important_omitted_ids", "overall_score", "notes"],
     "additionalProperties": False,
 }
 
@@ -287,8 +285,7 @@ J3_SYSTEM = """당신은 국방·법무 일간 뉴스 브리핑의 편집 품질
 - 각 기사는 가장 적합한 섹션 하나에만 둔다. 같은 사건·발표를 다룬 기사는 1건만 남긴다.
 - 독자와 무관한 기사(연예, 스포츠, 단순 시황, 광고성, 지역 단신 등)는 뺀다.
 - 본문상 과거 사건을 새 진전 없이 재보도한 기사는 뺀다(배경 설명·후속 진전은 과거 기사 아님).
-- {limits} 섹션 안은 중요도 순.
-- daily_summary는 가장 중요한 흐름을 130자 이내 한 문장으로, 사실에 맞게.{recent_rule}
+- {limits} 섹션 안은 중요도 순.{recent_rule}
 
 [채점 항목]
 - residual_duplicate_pairs: 선정된 기사 중 같은 사건을 다룬 id 쌍
@@ -296,8 +293,6 @@ J3_SYSTEM = """당신은 국방·법무 일간 뉴스 브리핑의 편집 품질
 - irrelevant_selected_ids: 선정된 기사 중 독자와 무관한 기사
 - misplaced: 선정된 기사 중 섹션이 명백히 틀린 것과 맞는 섹션 키
 - important_omitted_ids: 선정되지 않았지만 독자에게 분명히 중요해 섹션 상한 안에서 빠지면 안 되는 기사(같은 사건의 다른 기사가 이미 선정됐으면 제외)
-- summary_factual: 요약이 선정 기사 내용과 사실관계가 맞는가
-- summary_score: 요약 품질 1~5
 - overall_score: 편집 결과 전체 품질 1~10
 - notes: 판단 근거 요약(3문장 이내)"""
 
@@ -342,13 +337,12 @@ def _shared(cands: list[dict], today: str, recent: list[str] | None = None) -> s
     return text
 
 
-def judge_stage3(cands: list[dict], sections_ids: dict, summary: str, limits: dict, today: str,
+def judge_stage3(cands: list[dict], sections_ids: dict, limits: dict, today: str,
                  started: threading.Event | None = None, recent: list[str] | None = None) -> tuple[dict, dict]:
     """recent: 편집자(3단계)가 받은 최근 발송 제목. 받았으면 심사에게도 같은 목록과 규칙을 준다(운영처럼 빈 목록은 생략)."""
     system = J3_SYSTEM.format(section_desc=SECTION_DESC, limits=_limits_rule(limits),
                               recent_rule=J3_RECENT_RULE if recent else "")
-    tail = (f"\n\n편집 결과(섹션별 id, 중요도 순):\n{json.dumps(sections_ids, ensure_ascii=False)}\n\n"
-            f"daily_summary: {summary}")
+    tail = f"\n\n편집 결과(섹션별 id, 중요도 순):\n{json.dumps(sections_ids, ensure_ascii=False)}"
     return _judge_call(system, _shared(cands, today, recent), tail, J3_SCHEMA, started)
 
 
@@ -443,13 +437,13 @@ def run_stage3(name: str, cands: list[dict], config: dict, rep: int, recent: lis
     stats: dict = {}
     idx = {id(a): i for i, a in enumerate(cands)}
     try:
-        sections, summary = classify(cands, cfg, stats, recent_titles=recent)
+        sections = classify(cands, cfg, stats, recent_titles=recent)
     except Exception as e:  # 한 조건 실패가 전체 측정을 멈추지 않게 기록만 한다
         log.warning("3단계 %s #%d 실패: %s", name, rep, e)
         return {"cond": name, "rep": rep, "error": str(e)[:500], "stats": stats}
     stats["cost_usd"] = cost(stats.get("model", ""), stats.get("input_tokens", 0), stats.get("output_tokens", 0))
     ids = {k: [idx[id(a)] for a in v] for k, v in sections.items()}
-    return {"cond": name, "rep": rep, "sections_ids": ids, "summary": summary, "stats": stats,
+    return {"cond": name, "rep": rep, "sections_ids": ids, "stats": stats,
             "selected": sorted({a["link"] for v in sections.values() for a in v}), "_sections": sections}
 
 
@@ -502,7 +496,7 @@ def preflight(config: dict) -> None:
                  key[1], name, stats.get("input_tokens"), stats.get("output_tokens"))
     # 심사 모델도 실제 요청 형식으로 한 번 불러 본다 — 심사가 막히면 3단계 비용을 다 쓴 뒤에야 드러난다
     try:
-        verdict, meta = judge_stage3(dummy, {SECTION_KEYS[0]: [0]}, "사전 점검용 요약",
+        verdict, meta = judge_stage3(dummy, {SECTION_KEYS[0]: [0]},
                                      config.get("section_limits") or {}, datetime.now(KST).strftime("%Y-%m-%d"))
     except Exception as e:
         raise SystemExit(f"사전 점검 실패(심사 모델 {JUDGE_MODEL}) — 측정 중단: {e}")
@@ -608,7 +602,7 @@ def main() -> None:
         else:
             ids, src = r["sections_ids"], inputs[kind]
         return f"j3:{id(src)}", lambda started: judged(
-            r, lambda: judge_stage3(src, ids, r["summary"], limits, today, started, recent))
+            r, lambda: judge_stage3(src, ids, limits, today, started, recent))
 
     def j2_job(r):
         st = r["stats"]
@@ -652,8 +646,6 @@ def main() -> None:
             "misplaced": mean([len(x["misplaced"]) for x in j]),
             "omitted": mean([len(x["important_omitted_ids"]) for x in j]),
             "error_sum": error_sum(j),
-            "summary_factual": [x["summary_factual"] for x in j],
-            "summary_score": mean([x["summary_score"] for x in j]),
             "overall_score": mean([x["overall_score"] for x in j]),
             "stability_jaccard": stab,
             "overlap_vs_ref": mean([jaccard(r["selected"], ref["selected"]) for r in ok]) if ref else None,
@@ -711,13 +703,13 @@ def main() -> None:
         lines += [f"실패한 실행 {len(failed_runs)}건(채점에서 제외): " + "; ".join(failed_runs), ""]
     if unscored:
         lines += [f"심사가 실패해 채점되지 않은 실행 {len(unscored)}건: " + ", ".join(unscored), ""]
-    lines += ["## 3단계 분류·요약", "",
-              "| 조건 | 입력 | 3단계$ | 2+3단계$ | 지연s | 출력tok | 선정 | 중복 | 과거 | 무관 | 섹션오류 | 중요누락 | 판정오류합 | 요약(5) | 종합(10) | 반복일치 | 현행일치 | 채점/실행 | 오류 |",
-              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    lines += ["## 3단계 분류", "",
+              "| 조건 | 입력 | 3단계$ | 2+3단계$ | 지연s | 출력tok | 선정 | 중복 | 과거 | 무관 | 섹션오류 | 중요누락 | 판정오류합 | 종합(10) | 반복일치 | 현행일치 | 채점/실행 | 오류 |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows3:
         cells = [r["cond"], r["input"], r["cost_usd"], r["pipeline_cost_usd"], r["latency_s"], r["output_tokens"],
                  r["selected"], r["dup"], r["stale"], r["irrelevant"], r["misplaced"], r["omitted"], r["error_sum"],
-                 r["summary_score"], r["overall_score"], r["stability_jaccard"], r["overlap_vs_ref"],
+                 r["overall_score"], r["stability_jaccard"], r["overlap_vs_ref"],
                  f"{r['ok']}/{r['runs']}", len(r["errors"])]
         lines.append("| " + " | ".join(str(_cell(c)) for c in cells) + " |")
     lines += ["", f"현행일치 기준: {ref_name}#1." if ref_name else "현행일치 기준 조건 없음.", "",

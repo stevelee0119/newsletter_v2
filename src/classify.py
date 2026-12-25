@@ -96,21 +96,17 @@ SYSTEM_PROMPT = """당신은 국방·법무 분야 일간 뉴스 브리핑의 �
    일일 뉴스 모음보다 법적 쟁점 글을 택한다).
 12. coverage가 1이어도 탈락 사유가 아니다. 국방·군 법무와 특검은 다른 선정 기사가 다루지 않은 새 주제라면 보도 매체
    수와 관계없이 싣고, 많이 보도된 주제는 대표 기사 1건만 싣는다.
-13. 결과는 섹션 키별 기사 id 배열(JSON)과 daily_summary 필드로 출력한다. 존재하지 않는 id를 만들지 마라.
-14. daily_summary: 오늘 전체 기사 중 가장 중요한 흐름을 하나의 자연스러운 한국어 문장으로
-   요약하라. 130자 이내, 구체적 사건·인물 중심으로 쓰고 "다양한 소식이 있었다" 같은
-   상투적 문구는 쓰지 마라."""
+13. 결과는 섹션 키별 기사 id 배열(JSON)로 출력한다. 존재하지 않는 id를 만들지 마라."""
 
 
 def _schema() -> dict:
     props = {
         k: {"type": "array", "items": {"type": "integer"}} for k in SECTION_KEYS
     }
-    props["daily_summary"] = {"type": "string"}
     return {
         "type": "object",
         "properties": props,
-        "required": [*SECTION_KEYS, "daily_summary"],
+        "required": list(SECTION_KEYS),
         "additionalProperties": False,
     }
 
@@ -121,8 +117,8 @@ def _create(client, call_kwargs: dict, **extra):
         return stream.get_final_message()
 
 
-def _assemble(result: dict, candidates: list[dict], limits: dict) -> tuple[dict[str, list[dict]], str]:
-    """모델 응답(섹션별 id 배열·daily_summary)을 기사 목록으로 조립한다(중복 id·범위 밖 id 제거, 섹션 상한 적용)."""
+def _assemble(result: dict, candidates: list[dict], limits: dict) -> dict[str, list[dict]]:
+    """모델 응답(섹션별 id 배열)을 기사 목록으로 조립한다(중복 id·범위 밖 id 제거, 섹션 상한 적용)."""
     sections: dict[str, list[dict]] = {}
     used: set[int] = set()
     for key in SECTION_KEYS:
@@ -133,8 +129,7 @@ def _assemble(result: dict, candidates: list[dict], limits: dict) -> tuple[dict[
                 used.add(i)
         limit = limits.get(key)
         sections[key] = picked[:limit] if limit else picked
-    daily_summary = str(result.get("daily_summary") or "").strip()
-    return sections, daily_summary
+    return sections
 
 
 def _articles_message(candidates: list[dict], recent_titles: list[str] | None = None) -> str:
@@ -179,8 +174,8 @@ def _system(limits: dict) -> str:
 
 def classify(
     candidates: list[dict], config: dict, stats: dict | None = None, recent_titles: list[str] | None = None
-) -> tuple[dict[str, list[dict]], str]:
-    """후보 기사를 섹션별로 배치해 ({section_key: [기사]}, daily_summary)를 반환.
+) -> dict[str, list[dict]]:
+    """후보 기사를 섹션별로 배치해 {section_key: [기사]}를 반환.
 
     config 선택 키(없으면 기존 동작 = Claude):
       classify_provider: "anthropic"(기본) | "gemini"
@@ -257,18 +252,18 @@ def _gemini_call(client, model: str, level: str, candidates: list[dict], limits:
         raise _GeminiResponseError(f"Gemini 분류 응답 JSON 오류: {e}") from e
     if not isinstance(result, dict):
         raise _GeminiResponseError(f"Gemini 분류 응답 루트가 객체가 아님: {type(result).__name__}")
-    missing = [k for k in (*SECTION_KEYS, "daily_summary") if k not in result]
+    missing = [k for k in SECTION_KEYS if k not in result]
     if missing:
         raise _GeminiResponseError(f"Gemini 분류 응답에 필드 누락: {missing}")
     bad = [k for k in SECTION_KEYS if not isinstance(result[k], list)]
-    if bad or not isinstance(result["daily_summary"], str):
-        raise _GeminiResponseError(f"Gemini 분류 응답 필드 형식 오류: {bad or ['daily_summary']}")
+    if bad:
+        raise _GeminiResponseError(f"Gemini 분류 응답 필드 형식 오류: {bad}")
     return response, result
 
 
 def _classify_gemini(
     candidates: list[dict], config: dict, stats: dict | None = None, recent_titles: list[str] | None = None
-) -> tuple[dict[str, list[dict]], str]:
+) -> dict[str, list[dict]]:
     """3단계를 Gemini로 실행한다(Claude와 같은 지시문·JSON 스키마·입력)."""
     api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
@@ -313,7 +308,7 @@ def _classify_gemini(
 
 def _classify_claude(
     candidates: list[dict], config: dict, stats: dict | None = None, recent_titles: list[str] | None = None
-) -> tuple[dict[str, list[dict]], str]:
+) -> dict[str, list[dict]]:
     """Claude로 분류한다.
 
     config 선택 키(없으면 기존 동작):

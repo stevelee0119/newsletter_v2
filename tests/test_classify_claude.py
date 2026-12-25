@@ -11,7 +11,7 @@ import pytest
 from src import classify as K
 
 CFG = {"model": "claude-opus-5-6", "classify_thinking": "adaptive", "classify_effort": "high"}
-RESULT = {**{k: [] for k in K.SECTION_KEYS}, K.SECTION_KEYS[0]: [0], "daily_summary": "요약"}
+RESULT = {**{k: [] for k in K.SECTION_KEYS}, K.SECTION_KEYS[0]: [0]}
 
 
 def _cands():
@@ -53,6 +53,6 @@ def test_refusal_message_is_kept(monkeypatch):
 def test_json_is_read_from_last_text_block(monkeypatch):
     cands = _cands()
     _respond(monkeypatch, "end_turn", [_text("참고"), _text(json.dumps(RESULT))])
-    sections, summary = K._classify_claude(cands, CFG)
+    sections = K._classify_claude(cands, CFG)
+    assert isinstance(sections, dict)  # 섹션별 기사만 돌려준다(한 줄 요약은 만들지 않는다)
     assert sections[K.SECTION_KEYS[0]] == [cands[0]]
-    assert summary == "요약"
