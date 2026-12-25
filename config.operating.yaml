@@ -19,7 +19,9 @@ classify_max_tokens: 64000
 classify_fallback: true
 claude_classify_attempts: 2
 
-# Neon으로 되돌리려면 newsletter.yml의 NEWSLETTER_CONFIG_OVERRIDE 줄을 지우면 된다(이 파일을 지울 때도 그 줄을 함께 지운다).
+# 분류 모델만 Neon으로 되돌리려면 위 분류 키 7개(classify_provider ~ claude_classify_attempts)만 지운다.
+# newsletter.yml의 NEWSLETTER_CONFIG_OVERRIDE 줄을 지우면 이 파일 전체가 적용되지 않는다 — 아래 기사 엄선·주제 누락 점검
+# 값까지 함께 기본값으로 돌아간다(이 파일을 지울 때도 그 줄을 함께 지운다).
 
 # 기사 엄선(2026-12-25 사용자 결정) — 각 분야의 주요 뉴스·관심 뉴스만 싣고 뉴스 섹션 총량을 60건 이하로 둔다.
 # 섹션별 수는 정하지 않는다: 분류 모델이 엄선 기준과 총량을 받아 스스로 고르고, 모든 단계가 끝난 뒤에도 60건을

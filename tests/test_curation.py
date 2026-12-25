@@ -17,7 +17,6 @@ def test_options_default_to_off():
     assert C.curation_options({"curation": None}) == {"enabled": False, "total_limit": 0}
     assert C.curation_options({"curation": {"enabled": False, "total_limit": 60}}) == {"enabled": False, "total_limit": 0}
     assert C.curation_options({"curation": {"enabled": True, "total_limit": 60}}) == {"enabled": True, "total_limit": 60}
-    assert C.curation_options({"curation": {"enabled": True}}) == {"enabled": True, "total_limit": 0}
     assert C.curation_options({"curation": {"enabled": True, "total_limit": "60"}}) == {"enabled": True, "total_limit": 60}
 
 
@@ -86,3 +85,20 @@ def test_a_zero_limit_removes_down_to_one_per_section():
     s = _sections(a=3, b=2)
     C.trim_to_total(s, 0)
     assert [len(v) for v in s.values()] == [1, 1]
+
+
+def test_enabling_without_total_limit_uses_the_documented_default():
+    """덮어쓰기 파일은 최상위 키를 통째로 바꾸므로 `curation: {enabled: true}`만 적으면 기본 설정의 total_limit이
+    사라진다. 그때 상한이 조용히 없어지지 않고 안내한 기본값(60)이 적용돼야 한다. 상한을 없애려면 0을 적는다."""
+    assert C.curation_options({"curation": {"enabled": True}}) == {"enabled": True, "total_limit": 60}
+    assert C.curation_options({"curation": {"enabled": True, "total_limit": None}}) == {"enabled": True, "total_limit": 60}
+    assert C.curation_options({"curation": {"enabled": True, "total_limit": 0}}) == {"enabled": True, "total_limit": 0}
+
+
+def test_code_default_matches_the_default_config():
+    from pathlib import Path
+
+    import yaml
+
+    default = yaml.safe_load((Path(__file__).resolve().parent.parent / "config.yaml").read_text(encoding="utf-8"))
+    assert C.DEFAULT_TOTAL_LIMIT == default["curation"]["total_limit"] == 60

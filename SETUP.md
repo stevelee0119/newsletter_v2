@@ -111,7 +111,7 @@
 
 **키가 없거나 호출이 실패하면**: 같은 모델로 한 번 다시 보내고(일시 오류일 때만), 그래도 실패하면 Gemini 4 Neon으로 대체해 발송합니다. 이때 실행 페이지 맨 위에 `분류 모델 대체` 경고가 뜨고 그날은 Gemini 비용이 나갑니다. 경고의 사유에는 API가 돌려준 오류가 그대로 적힙니다(사유가 `Could not resolve authentication method…`이면 저장소에 `ANTHROPIC_API_KEY`가 등록되지 않은 것입니다) — 잔액·크레딧, 키(401), 권한·모델(403·404), 데이터 보관 설정(400) 순으로 Console에서 확인하세요. 경고는 실행 페이지에만 보이고 메일·텔레그램 알림은 오지 않으므로, 전환 뒤 며칠은 실행 페이지를 직접 확인하는 것이 좋습니다.
 
-**Neon으로 되돌리려면**: `.github/workflows/newsletter.yml`의 `NEWSLETTER_CONFIG_OVERRIDE: config.operating.yaml` 줄을 지웁니다(기본 설정 = Gemini 4 Neon으로 돌아갑니다).
+**Neon으로 되돌리려면**: 분류 모델만 되돌릴 때는 `config.operating.yaml`에서 분류 키 7개(`classify_provider`·`model`·`classify_thinking`·`classify_effort`·`classify_max_tokens`·`classify_fallback`·`claude_classify_attempts`)만 지웁니다. `.github/workflows/newsletter.yml`의 `NEWSLETTER_CONFIG_OVERRIDE: config.operating.yaml` 줄을 지우면 운영 설정 전체가 꺼집니다 — Neon으로 돌아가는 것과 함께 기사 엄선(총량 60건)도 꺼지고 주제 누락 점검의 추가 상한도 20건으로 돌아가, 발송본 분량이 이전 수준(하루 80~150건)으로 늘어납니다.
 
 ---
 
@@ -172,7 +172,7 @@
 - **모델**: 이 저장소 매일 발송의 3단계 분류는 `config.operating.yaml`의 `classify_provider`(`anthropic`)·`model`(`claude-opus-5-6`)·`classify_thinking`·`classify_effort`·`classify_max_tokens`로 정합니다(실측한 조건과 같아야 하며 시험이 확인합니다 — 값을 바꾸면 `tests/test_operating_config.py`가 실패합니다). 기본값(불러 쓰는 실행·Claude 실패 시 대체 경로)은 `config.yaml`의 `classify_provider`(`gemini`)·`gemini_classify_model`(`gemini-4-neon`)·`gemini_classify_thinking_level`(`MEDIUM`), 2단계는 `gemini_model`. Neon으로 되돌리는 방법은 §3
 - **중복 판단 민감도**: `config.yaml`의 `dedupe_threshold` / `dedupe_overlap_threshold` / `dedupe_distinctive_idf`·`dedupe_distinctive_max_df`(0 = 드문 단어 신호 끔 — 큰 배치에서 오병합이 많아 꺼 둠)
 - **후보 규모(비용)**: `candidate_limits`(합계 약 695). 줄이면 비용이 줄고 수작업본 재현율도 떨어집니다(PRD §3.3 실측)
-- **발송본 분량(기사 엄선)**: 이 저장소의 매일 발송은 `config.operating.yaml`의 `curation`으로 분량을 조절합니다(2026-12-25). `total_limit`(현재 60)이 뉴스 섹션 총 기사 수 상한이고, `enabled: false`로 하면 이전처럼 기준을 통과한 기사를 모두 싣습니다. 상한 때문에 빠진 기사는 실행 로그의 `총량 상한 제외 […]` 줄과 `out/trace.json`에서 확인할 수 있습니다. 주제 누락 점검이 보태는 기사 수는 같은 파일의 `coverage_audit.max_additions`(현재 5)입니다 — 이 키를 고칠 때는 `enabled`·`max_pool`도 함께 적어야 합니다(최상위 키는 통째로 덮어쓰입니다). 불러 쓰는 저장소는 자기 `config.yaml`에 `curation`을 적어 켭니다
+- **발송본 분량(기사 엄선)**: 이 저장소의 매일 발송은 `config.operating.yaml`의 `curation`으로 분량을 조절합니다(2026-12-25). `total_limit`(현재 60)이 뉴스 섹션 총 기사 수 상한이고, `enabled: false`로 하면 이전처럼 기준을 통과한 기사를 모두 싣습니다. 상한 때문에 빠진 기사는 실행 로그의 `총량 상한 제외 […]` 줄과 `out/trace.json`에서 확인할 수 있습니다. 주제 누락 점검이 보태는 기사 수는 같은 파일의 `coverage_audit.max_additions`(현재 5)입니다 — 이 키를 고칠 때는 `enabled`·`max_pool`도 함께 적어야 합니다(최상위 키는 통째로 덮어쓰입니다). 불러 쓰는 저장소는 자기 `config.yaml`에 `curation: {enabled: true, total_limit: 60}`처럼 적어 켭니다(`total_limit`을 적지 않으면 60, `0`이면 상한 없음)
 
 ## 7. 로컬 테스트
 

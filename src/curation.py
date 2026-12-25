@@ -6,13 +6,16 @@
 """
 
 OFF = {"enabled": False, "total_limit": 0}
+# 켰는데 total_limit을 적지 않았을 때의 상한 — 기본 config.yaml의 값과 같다(tests/test_curation.py가 묶는다).
+# 덮어쓰기 파일은 최상위 키를 통째로 바꾸므로 `curation: {enabled: true}`만 적으면 기본 설정의 값이 사라진다.
+DEFAULT_TOTAL_LIMIT = 60
 
 
 def curation_options(config: dict) -> dict:
     """config의 curation을 {"enabled": bool, "total_limit": int}로 읽는다. 꺼져 있으면 total_limit은 0(상한 없음).
 
-    total_limit은 특검~판결 섹션의 총 기사 수 상한이다. 0 이상의 정수가 아니면 설정 오류로 끝낸다 —
-    상한을 조용히 무시한 채 발송하지 않기 위함이다.
+    total_limit은 특검~판결 섹션의 총 기사 수 상한이다. 켰는데 적지 않았으면 DEFAULT_TOTAL_LIMIT, 0이면 상한 없음.
+    0 이상의 정수가 아니면 설정 오류로 끝낸다 — 상한을 조용히 무시한 채 발송하지 않기 위함이다.
     """
     raw = config.get("curation")
     if raw is None:
@@ -23,7 +26,7 @@ def curation_options(config: dict) -> dict:
         return dict(OFF)
     limit = raw.get("total_limit")
     if limit is None:
-        limit = 0
+        limit = DEFAULT_TOTAL_LIMIT
     elif isinstance(limit, str) and limit.strip().isdigit():
         limit = int(limit)
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:

@@ -118,3 +118,19 @@ def test_find_uncovered_passes_the_setting(monkeypatch):
     V.find_uncovered(sections, pool, base, recent)
     V.find_uncovered(sections, pool, {**base, **CURATED_CFG}, recent)
     assert "꼭 알아야" not in prompts[0] and "꼭 알아야 할 주요 주제만" in prompts[1]
+
+
+def test_curated_rule_keeps_core_content_of_a_military_law_newsletter():
+    """엄선 문구가 이 뉴스레터의 핵심 기사를 빼라고 읽히면 안 된다(독립 검토 지적).
+    판결·결정과 군 사건·사고는 주요 뉴스로 명시하고, '같은 쟁점'은 좁게 본다 — 재판·수사가 다르면 별개다."""
+    rule = K._limits_rule({}, {"enabled": True, "total_limit": 60})
+    assert "법리적으로 의미 있는 판결·결정" in rule
+    assert "군 사건·사고" in rule
+    assert "군·법조와 무관한 일반 사건·사고" in rule and "(일반 사건·사고," not in rule
+    assert "별개의 쟁점" in rule
+
+
+def test_classify_and_coverage_audit_agree_on_military_incidents():
+    """분류가 군 사건·사고를 빼고 주제 누락 점검이 되살리는 엇갈림이 없어야 한다 — 두 지시문 모두 주요 뉴스로 꼽는다."""
+    assert "군 사건·사고" in V.CURATED_LINE
+    assert "군 사건·사고" in K._limits_rule({}, {"enabled": True, "total_limit": 60})

@@ -65,9 +65,9 @@
                       └ 기본 설정(불러 쓰는 실행): Gemini 4 Neon, 일시 오류는 같은 모델로 재시도·대체 없음
                       └ 최종 선정 기사 미복원 구글 링크 재시도 + 발행 시각 재검증(발행일 확인 불가 기사 제외)
                       └ 국방·특검 주제 누락 점검(coverage_audit): 미선정 제목을 Gemini로 훑어 빠진 주제 보탬(실패해도 계속)
-                      └ (선택) 기사 엄선의 총량 상한(curation.total_limit): 넘는 만큼 각 섹션의 뒤 순위부터 제외
                       └ 최종 중복 점검: 재검증·보충을 통과한 기사만 Gemini로 다시 확인해 섹션을 달리한 같은 사건 기사 제거(키 없으면 건너뜀)
                       └ 보충 매체(국방일보) 추가(국방 분야 기사가 3건 미만일 때만) + 전문 블로그(블로그별 1건) 합류
+                      └ (선택) 기사 엄선의 총량 상한(curation.total_limit): 위 단계가 모두 끝난 뒤 전문 블로그 글까지 세어, 넘는 만큼 각 섹션의 뒤 순위부터 제외
                       └ 기사별 도달 단계 기록(out/trace.json → 워크플로 아티팩트 selection-trace, 14일 보관)
   → 6. frontpage    : 네이버 신문보기에서 10개 조간 A1면 첫 기사 수집(약 3초, 실패해도 계속)
                       └ schedules : 정형 일정 기사(뉴시스·뉴스1·경향 등) 검색(실패해도 계속)
@@ -92,7 +92,7 @@
 ```
 newsletter_v2/
 ├── config.yaml                    # 키워드·섹션 분량·언론사 순위 등 전체 설정 (기본 설정)
-├── config.operating.yaml          # 이 저장소 매일 발송에만 덮어쓰는 운영 설정 (3단계 분류 = Claude Opus 5.6)
+├── config.operating.yaml          # 이 저장소 매일 발송에만 덮어쓰는 운영 설정 (3단계 분류 = Claude Opus 5.6, 기사 엄선)
 ├── requirements.txt                # Python 의존성
 ├── PRD.md / SETUP.md / CLAUDE.md   # 제품 요구사항 / 최초 설정 가이드 / 작업 규칙
 ├── CHANGELOG.md                    # 버전별 변경 기록 (불러 쓰는 사람 관점)
@@ -256,7 +256,7 @@ python -m src.main run
 | `dedupe_overlap_threshold` / `dedupe_min_shared_tokens` | 핵심어 겹침 비율 기반 보조 중복 판단 |
 | `dedupe_distinctive_idf` / `dedupe_distinctive_max_df` | 드문 단어 공유를 중복으로 볼지 판단하는 신호 — 오병합이 많아 현재 꺼 둠(`max_df: 0`) |
 | `section_limits` | 뉴스레터 섹션별 최대 기사 수 — 비우면(`{}`, 기본) 정원 없이 기준을 통과한 기사를 모두 실음 |
-| `curation` | (선택) 기사 엄선. `enabled: true`면 주요·관심 뉴스만 고르고 같은 쟁점은 핵심 진전 1~2건만 남김. `total_limit`은 특검~판결 섹션 총 기사 수 상한(전문 블로그 글 포함, `0`이면 상한 없음). 기본 `false` / `60`, 이 저장소 운영은 `true` / `60` — 운영은 `coverage_audit`의 최대 추가 기사 수도 5로 줄임 |
+| `curation` | (선택) 기사 엄선. `enabled: true`면 주요·관심 뉴스만 고르고 같은 쟁점은 핵심 진전 1~2건만 남김. `total_limit`은 특검~판결 섹션 총 기사 수 상한(전문 블로그 글 포함, 켜고 적지 않으면 60, `0`이면 상한 없음). 기본 `false` / `60`, 이 저장소 운영은 `true` / `60` — 운영은 `coverage_audit`의 최대 추가 기사 수도 5로 줄임 |
 | `major_media_only` | `true`면 `media_rank`에 있는 주요 매체 기사만 수집 |
 | `media_rank` | 주요 매체 허용 목록 겸 언론사 우선순위 (중복 기사 대표 선정 기준) |
 | `media_aliases` / `media_domains` / `media_short` | 출처 표기 별칭 / 매체 도메인 / 뉴스레터 표기 약칭 |

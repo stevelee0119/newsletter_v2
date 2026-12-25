@@ -30,8 +30,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      # 이 저장소의 운영 설정(3단계 분류 = Claude Opus 5.6, 실패 시 Gemini 4 Neon 대체) — 기본 설정 위에 덮어쓴다.
-      # run.yml(action.yml)은 지정하지 않는다: 불러 쓰는 실행은 기본 설정 그대로다. 이 줄을 지우면 Neon으로 돌아간다.
+      # 이 저장소의 운영 설정(3단계 분류 = Claude Opus 5.6·실패 시 Gemini 4 Neon 대체, 기사 엄선) — 기본 설정 위에 덮어쓴다.
+      # run.yml(action.yml)은 지정하지 않는다: 불러 쓰는 실행은 기본 설정 그대로다. 이 줄을 지우면 운영 설정 전체가
+      # 꺼진다(Neon 복귀 + 기사 엄선 해제). 분류 모델만 되돌리려면 config.operating.yaml의 분류 키만 지운다.
       NEWSLETTER_CONFIG_OVERRIDE: config.operating.yaml
     steps:
       - uses: actions/checkout@v7
