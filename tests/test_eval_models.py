@@ -244,3 +244,320 @@ def test_failed_judge_call_leaves_only_that_run_unscored():
     assert r["judge"] == {} and "529" in r["judge_meta"]["error"]
     ok = E.judged({"cond": "A", "rep": 2}, lambda: ({"overall_score": 7}, {"cost_usd": 0.1}))
     assert ok["judge"] == {"overall_score": 7} and ok["judge_meta"] == {"cost_usd": 0.1}
+
+
+# ---------------- 실행 흐름: 운영과 같은 입력, 사전 점검, 중단 규칙 ----------------
+
+import json  # noqa: E402
+from datetime import datetime  # noqa: E402
+
+NOW = datetime(2026, 12, 25, 9, 0, tzinfo=E.KST)
+
+
+def _art(title, source="한겨레"):
+    return {"title": title, "source": source, "keyword": "군사법원", "description": "본문",
+            "link": f"https://example.invalid/{title}"}
+
+
+def _record_pipeline(monkeypatch, dynamic_fails=False):
+    """수집~재검증 함수를 기록기로 바꾼다. '다'는 기발송, '라'는 발행일 재검증에서 빠지는 기사."""
+    calls: list = []
+
+    def collect(config):
+        calls.append(("collect",))
+        return [_art("가"), _art("나", "국방일보"), _art("라", "조선일보")]
+
+    def dynamic(articles, config):
+        calls.append(("dynamic",))
+        if dynamic_fails:
+            raise RuntimeError("검색 실패")
+        return [_art("다", "KBS")]
+
+    def dedupe(articles, config):
+        calls.append(("dedupe", [a["title"] for a in articles]))
+        return list(articles)
+
+    def sent(articles, archive_dir, today_name, days):
+        calls.append(("sent", archive_dir, today_name, days))
+        return [a for a in articles if a["title"] != "다"]
+
+    def fresh(articles, lookback_hours, **kw):
+        calls.append(("fresh", lookback_hours, kw))
+        return [a for a in articles if a["title"] != "라"]
+
+    def recent(today_name, days):
+        calls.append(("recent", today_name, days))
+        return ["어제 실린 기사"]
+
+    monkeypatch.setattr(E, "collect_all", collect)
+    monkeypatch.setattr(E, "expand_dynamic", dynamic)
+    monkeypatch.setattr(E, "dedupe", dedupe)
+    monkeypatch.setattr(E, "resolve_links", lambda articles: calls.append(("resolve",)))
+    monkeypatch.setattr(E, "filter_previously_sent", sent)
+    monkeypatch.setattr(E, "filter_resolved_freshness", fresh)
+    monkeypatch.setattr(E, "_recent_titles", recent)
+    return calls
+
+
+def test_stage2_input_follows_production_order(monkeypatch):
+    calls = _record_pipeline(monkeypatch)
+    config = {"fallback_media": {"sources": ["국방일보"]}, "lookback_hours": 36, "history_dedupe_days": 5,
+              "history_context_days": 3, "freshness_drop_unverified": False}
+    pre2, recent = E.stage2_input(config, NOW, prod=True)
+    assert [c[0] for c in calls] == ["collect", "dynamic", "dedupe", "resolve", "sent", "fresh", "recent"]
+    by = {c[0]: c for c in calls}
+    assert by["dedupe"][1] == ["가", "라", "다"]  # 보충 매체(국방일보)는 중복 제거 전에 떼어 둔다
+    assert by["sent"][1:] == (E.ARCHIVE_DIR, "2026-12-25.md", 5)
+    assert by["fresh"][1:] == (36, {"drop_unverified": False, "defer_unresolved": True, "now": NOW})
+    assert by["recent"][1:] == ("2026-12-25.md", 3)
+    assert [a["title"] for a in pre2] == ["가"] and recent == ["어제 실린 기사"]
+
+
+def test_stage2_input_uses_the_same_defaults_as_production(monkeypatch):
+    calls = _record_pipeline(monkeypatch)
+    E.stage2_input({}, NOW, prod=True)
+    by = {c[0]: c for c in calls}
+    assert by["dedupe"][1] == ["가", "나", "라", "다"]  # 보충 매체 설정이 없으면 떼지 않는다
+    assert by["sent"][3] == 7 and by["recent"][2] == 2
+    assert by["fresh"][1:] == (24, {"drop_unverified": True, "defer_unresolved": True, "now": NOW})
+
+
+def test_stage2_input_survives_dynamic_search_failure(monkeypatch):
+    calls = _record_pipeline(monkeypatch, dynamic_fails=True)
+    pre2, _ = E.stage2_input({"fallback_media": {"sources": ["국방일보"]}}, NOW, prod=True)
+    assert [c[0] for c in calls] == ["collect", "dynamic", "dedupe", "resolve", "sent", "fresh", "recent"]
+    assert [a["title"] for a in pre2] == ["가"]
+
+
+def test_stage2_input_without_prod_is_unchanged(monkeypatch):
+    calls = _record_pipeline(monkeypatch)
+    pre2, recent = E.stage2_input({"fallback_media": {"sources": ["국방일보"]}}, NOW, prod=False)
+    assert [c[0] for c in calls] == ["collect", "dedupe", "resolve"]
+    assert [a["title"] for a in pre2] == ["가", "나", "라"] and recent is None
+
+
+def test_stage3_inputs_uses_hydrogen_output():
+    s2 = [{"cond": "G-hydrogen", "rep": 1, "stats": {}, "kept_articles": ["a"]}]
+    assert E.stage3_inputs(s2, ["p"], {"x": {"input": "H"}}) == {"H": ["a"]}
+
+
+def test_stage3_inputs_only_builds_what_conditions_use():
+    s2 = [{"cond": "G-flash", "rep": 1, "stats": {}, "kept_articles": ["g"]},
+          {"cond": "G-flash", "rep": 2, "stats": {}, "kept_articles": ["g2"]},
+          {"cond": "G-hydrogen", "rep": 1, "stats": {"error": "실패"}, "kept_articles": ["p"]}]  # 쓰지 않는 2단계의 실패는 무관
+    assert E.stage3_inputs(s2, ["p"], {"a": {"input": "G"}, "b": {"input": "raw"}}) == {"G": ["g"], "raw": ["p"]}
+
+
+def test_stage3_inputs_refuses_failed_stage2():
+    """2단계가 실패하면 걸러지지 않은 후보가 그대로 돌아온다 — 그것을 3단계 입력으로 쓰면 안 된다."""
+    s2 = [{"cond": "G-hydrogen", "rep": 1, "stats": {"error": "토큰 사용 0"}, "kept_articles": ["p"]}]
+    with pytest.raises(RuntimeError, match="G-hydrogen.*토큰 사용 0"):
+        E.stage3_inputs(s2, ["p"], {"x": {"input": "H"}})
+    with pytest.raises(RuntimeError, match="G-flash"):  # 필요한 2단계가 아예 돌지 않았다
+        E.stage3_inputs(s2, ["p"], {"x": {"input": "G"}})
+
+
+def test_abort_only_when_a_condition_has_no_successful_run():
+    ok = {"cond": "A", "rep": 1, "selected": [], "stats": {}}
+    bad = {"cond": "A", "rep": 2, "error": "거부", "stats": {}}
+    assert E.abort_reasons([ok, bad], ["A"]) == []
+    dead = E.abort_reasons([bad, {**bad, "rep": 3}, {**ok, "cond": "B"}], ["A", "B"])
+    assert dead and all("A#" in line and "거부" in line for line in dead)
+    swapped = {"cond": "B", "rep": 1, "selected": [], "stats": {"fallback_from": "gemini", "fallback_reason": "키 없음"}}
+    assert any("B#1" in line and "키 없음" in line for line in E.abort_reasons([ok, swapped], ["A", "B"]))
+
+
+def _verdict(dup=0, stale=0, irrelevant=0, misplaced=0, omitted=0, score=7):
+    return {"residual_duplicate_pairs": [[0, 1]] * dup, "stale_selected_ids": [0] * stale,
+            "irrelevant_selected_ids": [0] * irrelevant, "misplaced": [{"id": 0, "better_section": "rulings"}] * misplaced,
+            "important_omitted_ids": [0] * omitted, "summary_factual": True, "summary_score": 4,
+            "overall_score": score, "notes": ""}
+
+
+def test_error_sum_is_mean_of_per_run_totals():
+    assert E.error_sum([_verdict(dup=1, omitted=1), _verdict(stale=1, irrelevant=1, misplaced=1, omitted=1)]) == 3.0
+    assert E.error_sum([]) is None
+
+
+def _preflight_calls(monkeypatch, stage3, fail_model=None):
+    seen = []
+
+    def fake(cands, cfg, stats=None, recent_titles=None):
+        gemini = cfg.get("classify_provider") == "gemini"
+        model = cfg["gemini_classify_model"] if gemini else cfg["model"]
+        seen.append((cfg["classify_provider"], model, cfg["classify_fallback"], len(cands), cfg.get("classify_effort")))
+        if model == fail_model:
+            raise RuntimeError("404 model not found")
+        return {}, ""
+
+    monkeypatch.setattr(E, "STAGE3", stage3)
+    monkeypatch.setattr(E, "classify", fake)
+    return seen
+
+
+def test_preflight_calls_each_model_once_with_the_condition_settings(monkeypatch):
+    seen = _preflight_calls(monkeypatch, E.select_set("claude").stage3)
+    E.preflight({"model": "claude-sonnet-5-5", "classify_fallback": True})
+    assert seen == [("gemini", "gemini-4-neon", False, 3, None),
+                    ("anthropic", "claude-opus-5-6", False, 3, "high"),
+                    ("anthropic", "claude-sonnet-5-6", False, 3, "high")]
+
+
+def test_preflight_does_not_repeat_a_model_shared_by_conditions(monkeypatch):
+    seen = _preflight_calls(monkeypatch, E.ALL_STAGE3)
+    E.preflight({})
+    models = [(p, m) for p, m, *_ in seen]
+    assert len(models) == len(set(models)) and ("anthropic", "claude-sonnet-5-5") in models
+
+
+def test_preflight_stops_before_collection_on_failure(monkeypatch):
+    _preflight_calls(monkeypatch, E.select_set("claude").stage3, fail_model="claude-opus-5-6")
+    with pytest.raises(SystemExit, match="claude-opus-5-6"):
+        E.preflight({})
+
+
+def test_run_stage3_passes_recent_titles(monkeypatch):
+    got: dict = {}
+
+    def fake(cands, cfg, stats=None, recent_titles=None):
+        got.update(recent=recent_titles, cfg=cfg)
+        return {"law_general": [cands[0]]}, "요약"
+
+    monkeypatch.setattr(E, "STAGE3", {"X": {"input": "H", "classify_provider": "gemini", "gemini_classify_model": "gemini-4-neon"}})
+    monkeypatch.setattr(E, "classify", fake)
+    art = _art("가")
+    r = E.run_stage3("X", [art], {}, 1, recent=["어제 실린 기사"])
+    assert got["recent"] == ["어제 실린 기사"] and "input" not in got["cfg"]
+    assert r["sections_ids"] == {"law_general": [0]} and r["selected"] == [art["link"]]
+
+
+# ---------------- 전체 흐름(모든 외부 호출을 가짜로) ----------------
+
+def _fake_run(monkeypatch, tmp_path, eval_set, classify_fails=()):
+    """main()을 API 없이 끝까지 돌린다. classify_fails: 실패시킬 (모델, 회차) 목록."""
+    s = E.select_set(eval_set)
+    log = {"stage2": [], "classify": [], "judge": []}
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    for name, value in (("SET", s), ("STAGE2", s.stage2), ("STAGE3", s.stage3), ("E2E", s.e2e),
+                        ("REPEATS", 2), ("OUT", tmp_path)):
+        monkeypatch.setattr(E, name, value)
+    monkeypatch.setattr(E, "preflight", lambda config: None)
+    monkeypatch.setattr(E, "stage2_input",
+                        lambda config, now, prod: ([_art(t) for t in "가나다라"], ["어제 실린 기사"] if prod else None))
+    monkeypatch.setattr(E, "format_newsletter", lambda sections, config, now: "조판본")
+
+    def dedupe2(cands, cfg, stats=None):
+        log["stage2"].append(cfg["gemini_model"])
+        stats.update(model=cfg["gemini_model"], input_tokens=1000, output_tokens=10, thinking_tokens=5,
+                     duplicate_groups=[[0, 1]], stale_ids=[3], latency_s=1.0)
+        return cands[:3]  # '라'를 뺀다
+
+    seen_per_model: dict = {}
+    counting = threading.Lock()  # 3단계는 여러 스레드에서 함께 돈다
+
+    def classify(cands, cfg, stats=None, recent_titles=None):
+        gemini = cfg.get("classify_provider") == "gemini"
+        model = cfg["gemini_classify_model"] if gemini else cfg["model"]
+        with counting:
+            n = seen_per_model[model] = seen_per_model.get(model, 0) + 1
+        log["classify"].append((model, len(cands), recent_titles))
+        stats.update(model=model, input_tokens=1000, output_tokens=100, latency_s=2.0)
+        if (model, n) in classify_fails or (model, "all") in classify_fails:
+            raise RuntimeError("stop_reason=refusal")
+        return {"law_general": [cands[0]], "rulings": [cands[1]]}, "요약"
+
+    def judge_call(system, shared, tail, schema, started=None):
+        log["judge"].append((shared, tail, started is not None))
+        if started is not None:
+            started.set()
+        meta = {"stop_reason": "end_turn", "input_tokens": 10, "output_tokens": 100, "cost_usd": 0.5,
+                "cache_write_tokens": 2000 if started is not None else 0,
+                "cache_read_tokens": 0 if started is not None else 2000}
+        if schema is E.J2_SCHEMA:
+            return {"group_verdicts": [{"group_index": 0, "same_event": True}],
+                    "stale_verdicts": [{"id": 3, "truly_stale": True}], "missed_duplicate_groups": [], "notes": ""}, meta
+        return _verdict(dup=1, omitted=1), meta
+
+    monkeypatch.setattr(E, "gemini_content_dedupe", dedupe2)
+    monkeypatch.setattr(E, "classify", classify)
+    monkeypatch.setattr(E, "_judge_call", judge_call)
+    return log
+
+
+def test_claude_set_runs_end_to_end(monkeypatch, tmp_path):
+    log = _fake_run(monkeypatch, tmp_path, "claude")
+    E.main()
+    report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert log["stage2"] == ["gemini-4-hydrogen"]  # 2단계는 1회만
+    assert sorted(c[0] for c in log["classify"]) == sorted(["gemini-4-neon", "claude-opus-5-6", "claude-sonnet-5-6"] * 2)
+    assert all(n == 3 and recent == ["어제 실린 기사"] for _, n, recent in log["classify"])  # hydrogen 통과분 + 최근 제목
+    assert len(log["judge"]) == 6  # 3단계 6건만 채점(2단계 판정은 채점하지 않는다)
+    assert len({shared for shared, _, _ in log["judge"]}) == 1 and '"라"' not in log["judge"][0][0]
+    assert sum(first for _, _, first in log["judge"]) == 1  # 같은 후보 목록 — 한 건만 먼저 보낸다
+    assert [r["cond"] for r in report["stage3"]] == ["GN-medium", "O56-high", "S56-high"]
+    assert all(r["error_sum"] == 2.0 and r["ok"] == 2 for r in report["stage3"])
+    assert report["ref"] == "GN-medium" and report["stage3"][1]["overlap_vs_ref"] == 1.0
+    assert (report["judge_cache_write_tokens"], report["judge_cache_read_tokens"]) == (2000, 10000)
+    assert report["judge_cost_usd"] == 3.0 and report["failed_runs"] == []
+    assert report["stage3_inputs"] == {"H": 3} and report["stage2_input"] == 4
+    assert report["stage2"][0]["cond"] == "G-hydrogen" and report["stage2"][0]["kept"] == 3
+    md = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "판정오류합" in md and "| O56-high | H |" in md
+    assert (tmp_path / "newsletter_O56-high_2.txt").read_text(encoding="utf-8") == "조판본"
+    assert not (tmp_path / "aborted.txt").exists()
+
+
+def test_one_failed_run_is_reported_and_the_rest_are_judged(monkeypatch, tmp_path):
+    log = _fake_run(monkeypatch, tmp_path, "claude", classify_fails={("claude-opus-5-6", 2)})
+    E.main()
+    report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert len(log["judge"]) == 5
+    opus = report["stage3"][1]
+    assert (opus["runs"], opus["ok"], len(opus["errors"])) == (2, 1, 1)
+    assert len(report["failed_runs"]) == 1 and "O56-high" in report["failed_runs"][0] and "refusal" in report["failed_runs"][0]
+    assert "실패한 실행 1건" in (tmp_path / "report.md").read_text(encoding="utf-8")
+
+
+def test_a_condition_with_no_successful_run_stops_before_judging(monkeypatch, tmp_path):
+    log = _fake_run(monkeypatch, tmp_path, "claude", classify_fails={("claude-opus-5-6", "all")})
+    with pytest.raises(SystemExit):
+        E.main()
+    assert log["judge"] == []
+    assert "O56-high" in (tmp_path / "aborted.txt").read_text(encoding="utf-8")
+
+
+def test_failed_stage2_stops_before_stage3(monkeypatch, tmp_path):
+    log = _fake_run(monkeypatch, tmp_path, "claude")
+
+    def broken(cands, cfg, stats=None):
+        return cands  # 필터가 건너뛰어져 토큰 사용이 없다
+
+    monkeypatch.setattr(E, "gemini_content_dedupe", broken)
+    with pytest.raises(SystemExit):
+        E.main()
+    assert log["classify"] == [] and "G-hydrogen" in (tmp_path / "aborted.txt").read_text(encoding="utf-8")
+
+
+def test_confirm_set_still_runs_end_to_end(monkeypatch, tmp_path):
+    log = _fake_run(monkeypatch, tmp_path, "confirm")
+    E.main()
+    report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert log["stage2"] == ["gemini-3.8-flash"] * 2  # 반복 횟수만큼
+    assert [(m, n, recent) for m, n, recent in log["classify"] if m == "claude-opus-5-5"] == [("claude-opus-5-5", 4, None)] * 2
+    assert len(log["judge"]) == 6 + 2  # 3단계 6건 + 2단계 2건
+    assert [r["cond"] for r in report["stage3"]] == ["GN-medium", "raw-GN-medium", "raw-O-medium"]
+    assert [r["input"] for r in report["stage3"]] == ["G", "raw", "raw"]
+    assert report["stage3_inputs"] == {"G": 3, "raw": 4} and report["stage3_input"] == 3
+    assert report["stage2"][0]["groups_correct"] == "2/2" and report["stage2"][0]["stale_correct"] == "2/2"
+
+
+def test_stage2_set_judges_against_candidates_before_stage2(monkeypatch, tmp_path):
+    log = _fake_run(monkeypatch, tmp_path, "stage2")
+    E.main()
+    report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert sorted(log["stage2"]) == ["gemini-3.8-flash"] * 2 + ["gemini-4-hydrogen"] * 2
+    stage3_judged = [shared for shared, tail, _ in log["judge"] if "daily_summary" in tail]
+    assert len(stage3_judged) == 4 and all('"라"' in shared for shared in stage3_judged)  # 2단계 이전 전체 후보 기준
+    assert [r["cond"] for r in report["stage3"]] == ["GN-after-flash", "GN-after-hydrogen"]
+    assert report["stage3_inputs"] == {"G": 3, "H": 3}

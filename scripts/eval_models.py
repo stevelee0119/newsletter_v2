@@ -31,9 +31,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from src.classify import SECTION_DESC, SECTION_KEYS, _limits_rule, classify  # noqa: E402
-from src.collect import collect_all, resolve_links  # noqa: E402
+from src.collect import collect_all, filter_previously_sent, filter_resolved_freshness, resolve_links  # noqa: E402
 from src.dedupe import _content_excerpt, dedupe, gemini_content_dedupe  # noqa: E402
+from src.dynamic import expand as expand_dynamic  # noqa: E402
 from src.format_newsletter import format_newsletter  # noqa: E402
+from src.main import ARCHIVE_DIR, _recent_titles  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("eval")
@@ -328,6 +330,35 @@ def judge_stage2(cands: list[dict], groups: list, stale: list, today: str,
 
 # ---------------- 실행 ----------------
 
+def stage2_input(config: dict, now: datetime, prod: bool) -> tuple[list[dict], list[str] | None]:
+    """2단계 입력 후보와, 3단계에 넘길 최근 발송 제목.
+
+    prod=False(기존 묶음): 수집 → 1차 중복 제거 → 본문 복원. 최근 발송 제목은 넘기지 않는다(None).
+    prod=True: 운영(src/main.py generate)과 같은 순서로 만든다 — 2차 동적 검색, 보충 매체 분리, 기발송 제외,
+    분류 전 발행일 재검증. 운영 순서가 바뀌면 여기도 함께 고친다. 전문 블로그 글은 넣지 않는다(분류 뒤
+    블로그마다 1건으로 따로 맞추는 대상).
+    """
+    articles = collect_all(config)
+    if not prod:
+        pre2 = dedupe(articles, config)
+        resolve_links(pre2)
+        return pre2, None
+    try:
+        articles = articles + expand_dynamic(articles, config)
+    except Exception as e:  # 운영과 같이 실패해도 계속한다
+        log.warning("2차 동적 검색 실패(건너뜀): %s", e)
+    fallback_sources = set((config.get("fallback_media") or {}).get("sources") or [])
+    articles = [a for a in articles if a["source"] not in fallback_sources]
+    pre2 = dedupe(articles, config)
+    resolve_links(pre2)
+    today_name = f"{now.strftime('%Y-%m-%d')}.md"
+    pre2 = filter_previously_sent(pre2, ARCHIVE_DIR, today_name, int(config.get("history_dedupe_days", 7)))
+    pre2 = filter_resolved_freshness(
+        pre2, config.get("lookback_hours", 24),
+        drop_unverified=bool(config.get("freshness_drop_unverified", True)), defer_unresolved=True, now=now)
+    return pre2, _recent_titles(today_name, int(config.get("history_context_days", 2)))
+
+
 def run_stage2(name: str, cands: list[dict], config: dict, rep: int) -> dict:
     cfg = {**config, **STAGE2[name], "gemini_content_filter": True}  # 측정에서는 필터를 반드시 실행
     stats: dict = {}
@@ -340,13 +371,34 @@ def run_stage2(name: str, cands: list[dict], config: dict, rep: int) -> dict:
     return {"cond": name, "rep": rep, "kept": len(kept), "stats": stats, "kept_articles": kept}
 
 
-def run_stage3(name: str, cands: list[dict], config: dict, rep: int) -> dict:
+def stage3_inputs(s2: list[dict], pre2: list[dict], stage3: dict) -> dict[str, list[dict]]:
+    """3단계 조건이 쓰는 입력 종류별 후보. "raw"는 2단계 이전 후보, "G"·"H"는 해당 2단계 1회차가 남긴 후보.
+
+    필요한 2단계가 실패했으면 예외를 낸다 — 실패한 2단계는 걸러지지 않은 후보를 그대로 돌려주므로
+    그것을 3단계 입력으로 쓰면 측정이 오염된다.
+    """
+    first = {r["cond"]: r for r in s2 if r["rep"] == 1}
+    inputs: dict[str, list[dict]] = {}
+    for kind in dict.fromkeys(spec["input"] for spec in stage3.values()):
+        if kind == "raw":
+            inputs[kind] = pre2
+            continue
+        cond = S2_FOR_INPUT[kind]
+        run = first.get(cond)
+        if run is None or "error" in run["stats"]:
+            reason = run["stats"]["error"] if run else "실행되지 않음"
+            raise RuntimeError(f"2단계 {cond} #1 실패 — 측정 중단: {reason}")
+        inputs[kind] = run["kept_articles"]
+    return inputs
+
+
+def run_stage3(name: str, cands: list[dict], config: dict, rep: int, recent: list[str] | None = None) -> dict:
     spec = STAGE3[name]
     cfg = {**config, **{k: v for k, v in spec.items() if k != "input"}}
     stats: dict = {}
     idx = {id(a): i for i, a in enumerate(cands)}
     try:
-        sections, summary = classify(cands, cfg, stats)
+        sections, summary = classify(cands, cfg, stats, recent_titles=recent)
     except Exception as e:  # 한 조건 실패가 전체 측정을 멈추지 않게 기록만 한다
         log.warning("3단계 %s #%d 실패: %s", name, rep, e)
         return {"cond": name, "rep": rep, "error": str(e)[:500], "stats": stats}
@@ -356,22 +408,53 @@ def run_stage3(name: str, cands: list[dict], config: dict, rep: int) -> dict:
             "selected": sorted({a["link"] for v in sections.values() for a in v}), "_sections": sections}
 
 
-def preflight_gemini(config: dict) -> None:
-    """수집·심사 비용을 쓰기 전에 Gemini 3단계 경로를 작은 입력으로 한 번 실제 호출해 본다."""
-    gem = [n for n, sp in STAGE3.items() if str(sp.get("classify_provider", "")).lower() == "gemini"]
-    if not gem:
-        return
-    spec = STAGE3[gem[0]]
-    cfg = {**config, **{k: v for k, v in spec.items() if k != "input"}, "classify_fallback": False}
+def _failure_line(r: dict) -> str:
+    return f"{r['cond']}#{r['rep']}: {r.get('error')}"
+
+
+def abort_reasons(s3: list[dict], names) -> list[str]:
+    """심사 전에 측정을 멈춰야 하는 사유. 없으면 빈 목록.
+
+    다른 모델로 대체된 실행이 있거나(그 조건은 측정되지 않은 것이다), 성공한 실행이 하나도 없는 조건이 있으면
+    멈춘다. 한 조건의 일부 실행만 실패했으면 멈추지 않는다 — 성공한 실행만 채점하고 실패는 보고서에 적는다.
+    """
+    lines = [f"{r['cond']}#{r['rep']}: 다른 모델로 대체됨 — {r['stats'].get('fallback_reason')}"
+             for r in s3 if r["stats"].get("fallback_from")]
+    for name in names:
+        runs = [r for r in s3 if r["cond"] == name]
+        if not any("selected" in r for r in runs):
+            lines += [_failure_line(r) for r in runs] or [f"{name}: 실행되지 않음"]
+    return lines
+
+
+def _cond_model(cfg: dict) -> tuple[str, str]:
+    """조건 설정이 부르는 (공급자, 모델)."""
+    provider = str(cfg.get("classify_provider") or "anthropic").lower()
+    return provider, str(cfg.get("gemini_classify_model") if provider == "gemini" else cfg.get("model"))
+
+
+def preflight(config: dict) -> None:
+    """수집·심사 비용을 쓰기 전에, 조건에 나오는 모델마다 한 번씩 작은 입력으로 실제 분류를 불러 본다.
+
+    모델 접근 권한·요청 형식 오류를 수집(10분 이상) 전에 잡는다. 같은 모델을 쓰는 조건이 여럿이면 그중
+    첫 조건의 설정으로 부른다.
+    """
     dummy = [{"title": f"사전 점검 기사 {i}", "link": f"https://example.invalid/{i}", "source": "점검", "keyword": "점검",
-              "summary": "모델 호출 사전 점검용 문장.", "content": "모델 호출 사전 점검용 문장.", "published": ""} for i in range(3)]
-    stats: dict = {}
-    try:
-        classify(dummy, cfg, stats)
-    except Exception as e:
-        raise SystemExit(f"Gemini 사전 점검 실패({spec.get('gemini_classify_model')}) — 측정 중단: {e}")
-    log.info("Gemini 사전 점검 통과: %s, 입력 %s/출력 %s 토큰",
-             stats.get("model"), stats.get("input_tokens"), stats.get("output_tokens"))
+              "description": "모델 호출 사전 점검용 문장.", "published": ""} for i in range(3)]
+    seen: set = set()
+    for name, spec in STAGE3.items():
+        cfg = {**config, **{k: v for k, v in spec.items() if k != "input"}, "classify_fallback": False}
+        key = _cond_model(cfg)
+        if key in seen:
+            continue
+        seen.add(key)
+        stats: dict = {}
+        try:
+            classify(dummy, cfg, stats)
+        except Exception as e:
+            raise SystemExit(f"사전 점검 실패({key[1]}, 조건 {name}) — 측정 중단: {e}")
+        log.info("사전 점검 통과: %s (조건 %s), 입력 %s/출력 %s 토큰",
+                 key[1], name, stats.get("input_tokens"), stats.get("output_tokens"))
 
 
 def jaccard(a: list, b: list) -> float:
@@ -384,6 +467,19 @@ def mean(xs):
     return round(statistics.mean(xs), 3) if xs else None
 
 
+_ERROR_KEYS = ("residual_duplicate_pairs", "stale_selected_ids", "irrelevant_selected_ids", "misplaced",
+               "important_omitted_ids")
+
+
+def error_sum(verdicts: list[dict]) -> float | None:
+    """판정오류합: 실행별 (중복 쌍+과거+무관+섹션오류+중요누락) 건수 합의 평균. 채점된 실행이 없으면 None."""
+    return mean([sum(len(v[k]) for k in _ERROR_KEYS) for v in verdicts])
+
+
+def _cell(v):
+    return "-" if v is None else v
+
+
 def main() -> None:
     for key in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
         if not os.environ.get(key):
@@ -392,79 +488,70 @@ def main() -> None:
     config = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
     # 측정에서는 대체 경로를 끈다: Gemini 조건이 Claude로 대체되면 그 조건은 측정되지 않은 것이다.
     config["classify_fallback"] = False
-    preflight_gemini(config)
+    preflight(config)
     now = datetime.now(KST)
     today = now.strftime("%Y-%m-%d")
     limits = config.get("section_limits") or {}
+    eval_set = os.environ.get("EVAL_SET") or "full"
 
-    # 수집 → 1단계(제목 유사도) → 본문 수집: 모든 조건이 같은 입력을 쓴다.
-    articles = collect_all(config)
-    pre2 = dedupe(articles, config)
-    resolve_links(pre2)
+    # 2단계 입력: 모든 조건이 같은 후보를 쓴다.
+    pre2, recent = stage2_input(config, now, SET.prod_input)
     (OUT / "candidates_stage2_input.json").write_text(
         json.dumps(payload(pre2), ensure_ascii=False, indent=1), encoding="utf-8")
     log.info("2단계 입력 후보 %d건", len(pre2))
+    for i, a in enumerate(pre2):  # 2단계 이전 위치를 기사에 새겨 둔다(링크가 겹쳐도 원래 후보로 되돌리기 위함)
+        a["_eval_idx"] = i
 
-    # 2단계: 조건 × 반복
+    # 2단계: 조건 × 반복(stage2_once면 1회)
+    s2_reps = 1 if SET.stage2_once else REPEATS
     with ThreadPoolExecutor(max_workers=4) as ex:
-        for i, a in enumerate(pre2):  # 2단계 이전 위치를 기사에 새겨 둔다(링크가 겹쳐도 원래 후보로 되돌리기 위함)
-            a["_eval_idx"] = i
         s2 = list(ex.map(lambda t: run_stage2(t[0], pre2, config, t[1]),
-                         [(n, r) for n in STAGE2 for r in range(1, REPEATS + 1)]))
-    # 3단계 공통 입력: 현행 경로(flash 1회차) 결과
-    base = next(r for r in s2 if r["cond"] == "G-flash" and r["rep"] == 1)
-    hbase = next((r for r in s2 if r["cond"] == "G-hydrogen" and r["rep"] == 1), None)
-    for b in (base, hbase if E2E else None):
-        if b and "error" in b["stats"]:  # 2단계가 실패하면 원본 후보가 그대로 돌아와 3단계 입력이 오염된다
-            (OUT / "aborted.txt").write_text(f"{b['cond']} #1: {b['stats']['error']}", encoding="utf-8")
-            raise SystemExit(f"2단계 {b['cond']} #1 실패 — 측정 중단: {b['stats']['error']}")
-    cands = base["kept_articles"]
-    (OUT / "candidates_stage3_input.json").write_text(
-        json.dumps(payload(cands), ensure_ascii=False, indent=1), encoding="utf-8")
-    log.info("3단계 입력 후보 %d건 (G-flash #1 결과)", len(cands))
-    if E2E:
-        (OUT / "candidates_stage3_input_hydrogen.json").write_text(
-            json.dumps(payload(hbase["kept_articles"]), ensure_ascii=False, indent=1), encoding="utf-8")
-        log.info("3단계 입력 후보 %d건 (G-hydrogen #1 결과)", len(hbase["kept_articles"]))
+                         [(n, r) for n in STAGE2 for r in range(1, s2_reps + 1)]))
+    try:
+        inputs = stage3_inputs(s2, pre2, STAGE3)
+    except RuntimeError as e:
+        (OUT / "aborted.txt").write_text(str(e), encoding="utf-8")
+        raise SystemExit(str(e))
+    for kind, fname in (("G", "candidates_stage3_input.json"), ("H", "candidates_stage3_input_hydrogen.json")):
+        if kind in inputs:
+            (OUT / fname).write_text(json.dumps(payload(inputs[kind]), ensure_ascii=False, indent=1), encoding="utf-8")
+            log.info("3단계 입력 후보 %d건 (%s #1 결과)", len(inputs[kind]), S2_FOR_INPUT[kind])
 
+    # 3단계: 조건 × 반복
     with ThreadPoolExecutor(max_workers=8) as ex:
-        inputs = {"G": cands, "raw": pre2, "H": hbase["kept_articles"] if hbase else []}
-        s3 = list(ex.map(lambda t: run_stage3(t[0], inputs[STAGE3[t[0]]["input"]], config, t[1]),
+        s3 = list(ex.map(lambda t: run_stage3(t[0], inputs[STAGE3[t[0]]["input"]], config, t[1], recent),
                          [(n, r) for n in STAGE3 for r in range(1, REPEATS + 1)]))
 
-    # 심사 전 차단: 오류·대체가 난 조건이 있으면 심사 비용을 쓰지 않고 멈춘다.
-    bad = [f"{r['cond']}#{r['rep']}: {r.get('error') or r['stats'].get('fallback_reason')}"
-           for r in s3 if "error" in r or r["stats"].get("fallback_from")]
-    if bad:
-        (OUT / "aborted.txt").write_text("\n".join(bad), encoding="utf-8")
-        raise SystemExit("3단계 조건 실패 — 심사 생략하고 중단:\n" + "\n".join(bad))
+    # 심사 전 차단: 대체된 실행이 있거나 한 조건이 전부 실패했으면 심사 비용을 쓰지 않고 멈춘다.
+    reasons = abort_reasons(s3, STAGE3)
+    if reasons:
+        (OUT / "aborted.txt").write_text("\n".join(reasons), encoding="utf-8")
+        raise SystemExit("3단계 조건 실패 — 심사 생략하고 중단:\n" + "\n".join(reasons))
+    failed_runs = [_failure_line(r) for r in s3 if "error" in r]
+    for line in failed_runs:
+        log.warning("3단계 실행 실패(채점에서 제외): %s", line)
 
-    # 심사(모델명 비공개)
-    def j3(r):
-        if "error" in r:
-            return r
+    # 심사(모델명 비공개). 같은 후보 목록을 쓰는 호출끼리 캐시를 나눠 쓴다.
+    def j3_job(r):
         kind = STAGE3[r["cond"]]["input"]
         if E2E:  # 2단계 이전 전체 후보 기준으로 채점(2단계가 뺀 기사도 심사가 본다)
             used = inputs[kind]
             ids = {k: [used[i]["_eval_idx"] for i in v] for k, v in r["sections_ids"].items()}
-            v, meta = judge_stage3(pre2, ids, r["summary"], limits, today)
+            src = pre2
         else:
-            src = pre2 if kind == "raw" else cands
-            v, meta = judge_stage3(src, r["sections_ids"], r["summary"], limits, today)
-        r["judge"], r["judge_meta"] = v, meta
-        return r
+            ids, src = r["sections_ids"], inputs[kind]
+        return f"j3:{id(src)}", lambda started: judged(
+            r, lambda: judge_stage3(src, ids, r["summary"], limits, today, started))
 
-    def j2(r):
+    def j2_job(r):
         st = r["stats"]
-        if "error" in st:
-            return r
-        v, meta = judge_stage2(pre2, st.get("duplicate_groups", []), st.get("stale_ids", []), today)
-        r["judge"], r["judge_meta"] = v, meta
-        return r
+        return "j2", lambda started: judged(
+            r, lambda: judge_stage2(pre2, st.get("duplicate_groups", []), st.get("stale_ids", []), today, started))
 
-    with ThreadPoolExecutor(max_workers=6) as ex:
-        s3 = list(ex.map(j3, s3))
-        s2 = list(ex.map(j2, s2))
+    jobs = [j3_job(r) for r in s3 if "selected" in r]
+    if SET.judge_stage2:
+        jobs += [j2_job(r) for r in s2 if "error" not in r["stats"]]
+    run_judges(jobs)
 
     # 조판본 저장(사람 검토용)
     for r in s3:
@@ -474,10 +561,11 @@ def main() -> None:
     for r in s2:
         r.pop("kept_articles", None)
 
-    ref = next((r for r in s3 if r["cond"] == "S-off" and r["rep"] == 1 and "selected" in r), None)
-    g_flash_cost = mean([r["stats"].get("cost_usd") for r in s2 if r["cond"] == "G-flash"]) or 0
-    s2_cost = {"G": g_flash_cost, "raw": 0,
-               "H": mean([r["stats"].get("cost_usd") for r in s2 if r["cond"] == "G-hydrogen"]) or 0}
+    # 현행일치 기준: 현행 운영 조건(GN-medium), 그 조건이 없는 묶음에서는 예전 현행(S-off)
+    ref_name = next((n for n in ("GN-medium", "S-off") if n in STAGE3), None)
+    ref = next((r for r in s3 if r["cond"] == ref_name and r["rep"] == 1 and "selected" in r), None)
+    s2_cost = {"raw": 0, **{kind: mean([r["stats"].get("cost_usd") for r in s2 if r["cond"] == cond]) or 0
+                            for kind, cond in S2_FOR_INPUT.items()}}
     rows3 = []
     for name in STAGE3:
         rs = [r for r in s3 if r["cond"] == name]
@@ -501,57 +589,86 @@ def main() -> None:
             "irrelevant": mean([len(x["irrelevant_selected_ids"]) for x in j]),
             "misplaced": mean([len(x["misplaced"]) for x in j]),
             "omitted": mean([len(x["important_omitted_ids"]) for x in j]),
+            "error_sum": error_sum(j),
             "summary_factual": [x["summary_factual"] for x in j],
             "summary_score": mean([x["summary_score"] for x in j]),
             "overall_score": mean([x["overall_score"] for x in j]),
             "stability_jaccard": stab,
-            "overlap_vs_S-off#1": mean([jaccard(r["selected"], ref["selected"]) for r in ok]) if ref else None,
+            "overlap_vs_ref": mean([jaccard(r["selected"], ref["selected"]) for r in ok]) if ref else None,
         })
     rows2 = []
     for name in STAGE2:
-        rs = [r for r in s2 if r["cond"] == name and r.get("judge")]
+        runs = [r for r in s2 if r["cond"] == name]
+        good = [r for r in runs if "error" not in r["stats"]]
+        rs = [r for r in good if r.get("judge")]  # 채점된 실행(2단계를 채점하지 않는 묶음에서는 없음)
         gv = [g for r in rs for g in r["judge"]["group_verdicts"]]
-        sv = [s for r in rs for s in r["judge"]["stale_verdicts"]]
+        sv = [v for r in rs for v in r["judge"]["stale_verdicts"]]
         rows2.append({
-            "cond": name, "runs": len([r for r in s2 if r["cond"] == name]),
-            "cost_usd": mean([r["stats"].get("cost_usd") for r in rs]),
-            "latency_s": mean([r["stats"].get("latency_s") for r in rs]),
-            "input_tokens": mean([r["stats"].get("input_tokens") for r in rs]),
-            "output_tokens": mean([r["stats"].get("output_tokens") for r in rs]),
-            "thinking_tokens": mean([r["stats"].get("thinking_tokens") for r in rs]),
-            "kept": mean([r["kept"] for r in rs]),
-            "groups": mean([len(r["stats"].get("duplicate_groups", [])) for r in rs]),
-            "groups_correct": f"{sum(g['same_event'] for g in gv)}/{len(gv)}",
-            "stale": mean([len(r["stats"].get("stale_ids", [])) for r in rs]),
-            "stale_correct": f"{sum(s['truly_stale'] for s in sv)}/{len(sv)}",
+            "cond": name, "runs": len(runs), "judged": len(rs),
+            "cost_usd": mean([r["stats"].get("cost_usd") for r in good]),
+            "latency_s": mean([r["stats"].get("latency_s") for r in good]),
+            "input_tokens": mean([r["stats"].get("input_tokens") for r in good]),
+            "output_tokens": mean([r["stats"].get("output_tokens") for r in good]),
+            "thinking_tokens": mean([r["stats"].get("thinking_tokens") for r in good]),
+            "kept": mean([r["kept"] for r in good]),
+            "groups": mean([len(r["stats"].get("duplicate_groups", [])) for r in good]),
+            "groups_correct": f"{sum(g['same_event'] for g in gv)}/{len(gv)}" if rs else None,
+            "stale": mean([len(r["stats"].get("stale_ids", [])) for r in good]),
+            "stale_correct": f"{sum(v['truly_stale'] for v in sv)}/{len(sv)}" if rs else None,
             "missed_groups": mean([len(r["judge"]["missed_duplicate_groups"]) for r in rs]),
-            "errors": [r["stats"].get("error") for r in s2 if r["cond"] == name and r["stats"].get("error")],
+            "errors": [r["stats"]["error"] for r in runs if r["stats"].get("error")],
         })
-    judge_cost = round(sum((r.get("judge_meta") or {}).get("cost_usd", 0) for r in s3 + s2), 4)
-    report = {"date": today, "repeats": REPEATS, "judge_model": JUDGE_MODEL, "judge_effort": JUDGE_EFFORT,
-              "stage2_input": len(pre2), "stage3_input": len(cands), "judge_cost_usd": judge_cost,
+    metas = [r.get("judge_meta") or {} for r in s3 + s2]
+    judge_cost = round(sum(m.get("cost_usd", 0) for m in metas), 4)
+    cache_write = sum(m.get("cache_write_tokens", 0) for m in metas)
+    cache_read = sum(m.get("cache_read_tokens", 0) for m in metas)
+    unscored = [f"{r['cond']}#{r['rep']}" for r in s3 if "selected" in r and not r.get("judge")]
+    report = {"date": today, "eval_set": eval_set, "repeats": REPEATS,
+              "judge_model": JUDGE_MODEL, "judge_effort": JUDGE_EFFORT,
+              "stage2_input": len(pre2),
+              "stage3_input": next((len(v) for k, v in inputs.items() if k != "raw"), len(pre2)),
+              "stage3_inputs": {k: len(v) for k, v in inputs.items()},
+              "ref": ref_name, "judge_cost_usd": judge_cost,
+              "judge_cache_write_tokens": cache_write, "judge_cache_read_tokens": cache_read,
+              "failed_runs": failed_runs, "unscored_runs": unscored,
               "stage2": rows2, "stage3": rows3, "raw_stage2": s2, "raw_stage3": s3}
     (OUT / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
 
-    lines = [f"# 모델 비교 실측 {today} (반복 {REPEATS}회, 심사 {JUDGE_MODEL}/{JUDGE_EFFORT})", "",
-             f"2단계 입력 {len(pre2)}건, 3단계 입력 G={len(cands)}건(G-flash #1 결과)"
-             + (f" / raw={len(pre2)}건(2단계 생략)" if any(v["input"] == "raw" for v in STAGE3.values()) else "")
-             + (f" / H={len(inputs['H'])}건(G-hydrogen #1 결과, 3단계 심사는 2단계 이전 전체 후보 기준)" if E2E else "") + ". "
-             + f"심사 비용 ${judge_cost}. 무관·중복·과거·섹션오류·중요누락은 심사 모델이 센 평균 건수(낮을수록 좋음).", "",
-             "## 3단계 분류·요약", "",
-             "| 조건 | 입력 | 3단계$ | 2+3단계$ | 지연s | 출력tok | 선정 | 중복 | 과거 | 무관 | 섹션오류 | 중요누락 | 요약(5) | 종합(10) | 반복일치 | 현행일치 | 오류 |",
-             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    kinds = {"G": "G-flash #1 결과", "H": "G-hydrogen #1 결과", "raw": "2단계 생략"}
+    lines = [f"# 모델 비교 실측 {today} (묶음 {eval_set}, 반복 {REPEATS}회, 심사 {JUDGE_MODEL}/{JUDGE_EFFORT})", "",
+             f"2단계 입력 {len(pre2)}건, 3단계 입력 "
+             + " / ".join(f"{k}={len(v)}건({kinds[k]})" for k, v in inputs.items())
+             + ("(3단계 심사는 2단계 이전 전체 후보 기준)" if E2E else "") + ". "
+             + f"심사 비용 ${judge_cost}(캐시 쓰기 {cache_write:,} · 읽기 {cache_read:,} 토큰). "
+             + "무관·중복·과거·섹션오류·중요누락은 심사 모델이 센 평균 건수(낮을수록 좋음), "
+             + "판정오류합은 그 다섯을 실행별로 더한 값의 평균.", ""]
+    if SET.prod_input:
+        lines += ["입력은 운영과 같은 순서(2차 동적 검색·보충 매체 분리·기발송 제외·분류 전 발행일 재검증)로 만들었고, "
+                  "3단계에 최근 발송 제목을 넘겼다.", ""]
+    if failed_runs:
+        lines += [f"실패한 실행 {len(failed_runs)}건(채점에서 제외): " + "; ".join(failed_runs), ""]
+    if unscored:
+        lines += [f"심사가 실패해 채점되지 않은 실행 {len(unscored)}건: " + ", ".join(unscored), ""]
+    lines += ["## 3단계 분류·요약", "",
+              "| 조건 | 입력 | 3단계$ | 2+3단계$ | 지연s | 출력tok | 선정 | 중복 | 과거 | 무관 | 섹션오류 | 중요누락 | 판정오류합 | 요약(5) | 종합(10) | 반복일치 | 현행일치 | 채점/실행 | 오류 |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows3:
-        lines.append(f"| {r['cond']} | {r['input']} | {r['cost_usd']} | {r['pipeline_cost_usd']} | {r['latency_s']} | {r['output_tokens']} | {r['selected']} | {r['dup']} | "
-                     f"{r['stale']} | {r['irrelevant']} | {r['misplaced']} | {r['omitted']} | {r['summary_score']} | "
-                     f"{r['overall_score']} | {r['stability_jaccard']} | {r['overlap_vs_S-off#1']} | {len(r['errors'])} |")
-    lines += ["", "## 2단계 중복·과거 기사 필터", "",
-              "| 조건 | 비용$ | 지연s | 입력tok | 출력tok | 사고tok | 남김 | 그룹 | 그룹정답 | 과거 | 과거정답 | 놓친그룹 | 오류 |",
+        cells = [r["cond"], r["input"], r["cost_usd"], r["pipeline_cost_usd"], r["latency_s"], r["output_tokens"],
+                 r["selected"], r["dup"], r["stale"], r["irrelevant"], r["misplaced"], r["omitted"], r["error_sum"],
+                 r["summary_score"], r["overall_score"], r["stability_jaccard"], r["overlap_vs_ref"],
+                 f"{r['ok']}/{r['runs']}", len(r["errors"])]
+        lines.append("| " + " | ".join(str(_cell(c)) for c in cells) + " |")
+    lines += ["", f"현행일치 기준: {ref_name}#1." if ref_name else "현행일치 기준 조건 없음.", "",
+              "## 2단계 중복·과거 기사 필터", ""]
+    if not SET.judge_stage2:
+        lines += ["이 묶음에서는 2단계 판정을 채점하지 않았다(그룹정답·과거정답·놓친그룹 없음).", ""]
+    lines += ["| 조건 | 비용$ | 지연s | 입력tok | 출력tok | 사고tok | 남김 | 그룹 | 그룹정답 | 과거 | 과거정답 | 놓친그룹 | 오류 |",
               "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows2:
-        lines.append(f"| {r['cond']} | {r['cost_usd']} | {r['latency_s']} | {r['input_tokens']} | {r['output_tokens']} | "
-                     f"{r['thinking_tokens']} | {r['kept']} | {r['groups']} | {r['groups_correct']} | {r['stale']} | "
-                     f"{r['stale_correct']} | {r['missed_groups']} | {len(r['errors'])} |")
+        cells = [r["cond"], r["cost_usd"], r["latency_s"], r["input_tokens"], r["output_tokens"], r["thinking_tokens"],
+                 r["kept"], r["groups"], r["groups_correct"], r["stale"], r["stale_correct"], r["missed_groups"],
+                 len(r["errors"])]
+        lines.append("| " + " | ".join(str(_cell(c)) for c in cells) + " |")
     (OUT / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
 
