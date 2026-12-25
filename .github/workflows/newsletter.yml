@@ -4,6 +4,8 @@ on:
   schedule:
     # UTC 21:20 = KST 06:20. 06:30 아침 브리핑 전에 생성되도록 앞당김(2026-12-21 사용자 지시, 이전 06:47·그 전 05:07).
     # 정각·30분 실행 몰림을 피한 분. 생성 완료 즉시 발송(대기 로직 없음)
+    # 쉬는 요일(운영 설정 rest_weekdays)은 여기서 빼지 않는다 — 매일 실행하되 프로그램이 그날 생성·발송을 건너뛴다.
+    # 실행이 예약(schedule)뿐 아니라 수동 실행(workflow_dispatch)으로도 들어오므로 요일 판단은 한 곳(설정)에 둔다.
     - cron: "20 21 * * *"
   workflow_dispatch:
     inputs:
@@ -14,6 +16,11 @@ on:
         type: boolean
       resend:
         description: "당일분이 이미 있을 때 force=false 와 함께 켜면 기존 아카이브를 텔레그램으로 재발송"
+        required: false
+        default: false
+        type: boolean
+      run_on_rest_day:
+        description: "쉬는 요일(운영 설정 rest_weekdays = 토·일)에도 이번 한 번은 생성·발송 — 켜면 그날 몫은 다음 발행일 호에 다시 싣지 않는다"
         required: false
         default: false
         type: boolean
@@ -52,6 +59,8 @@ jobs:
           NAVER_CLIENT_ID: ${{ secrets.NAVER_CLIENT_ID }}
           NAVER_CLIENT_SECRET: ${{ secrets.NAVER_CLIENT_SECRET }}
           FORCE_GENERATE: ${{ github.event_name == 'workflow_dispatch' && (inputs.force == true || inputs.force == 'true') }}
+          # 쉬는 요일에는 force여도 만들지 않는다(매일 들어오는 실행이 force 기본값을 달고 온다). 이 스위치만 그날 발행을 연다.
+          RUN_ON_REST_DAY: ${{ github.event_name == 'workflow_dispatch' && (inputs.run_on_rest_day == true || inputs.run_on_rest_day == 'true') }}
         run: python -m src.main generate
 
       # 기사별 도달 단계(수록·상한 초과·중복 제외 등) — 수작업본과 대조해 누락 원인을 찾는 용도

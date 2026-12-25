@@ -97,3 +97,34 @@ def test_default_config_publishes_every_day():
 
     assert _default()["rest_weekdays"] == []
     assert rest_weekdays(_default()) == frozenset()
+
+
+def _generate_step(job: dict) -> dict:
+    return next(step for step in job["steps"] if step.get("name") == "Generate newsletter")
+
+
+def test_daily_workflow_can_publish_on_a_rest_day_only_by_hand():
+    """쉬는 요일에도 내야 할 때(임시 발행·점검)를 위한 수동 스위치 — 기본은 꺼짐이고, 예약 실행에서는 켜지지 않는다."""
+    workflow = _workflow("newsletter.yml")
+    inputs = (workflow.get("on") or workflow[True])["workflow_dispatch"]["inputs"]
+    assert inputs["run_on_rest_day"]["type"] == "boolean" and inputs["run_on_rest_day"]["default"] is False
+    expr = _generate_step(workflow["jobs"]["newsletter"])["env"]["RUN_ON_REST_DAY"]
+    assert "github.event_name == 'workflow_dispatch'" in expr and "inputs.run_on_rest_day" in expr
+
+
+def test_forcing_a_run_does_not_publish_on_a_rest_day():
+    """매일 들어오는 실행은 force 기본값(true)을 달고 온다 — 쉬는 날 스위치가 force에 묶이면 주말마다 발행된다."""
+    env = _generate_step(_workflow("newsletter.yml")["jobs"]["newsletter"])["env"]
+    assert "inputs.force" not in env["RUN_ON_REST_DAY"]
+    assert "run_on_rest_day" not in env["FORCE_GENERATE"]
+
+
+def test_callers_get_no_rest_day_switch():
+    """run.yml의 공개 입력은 v1 약속이다 — 늘리지 않는다. 불러 쓰는 쪽은 설정(rest_weekdays)으로만 정한다."""
+    run = _workflow("run.yml")
+    call = (run.get("on") or run[True])["workflow_call"]
+    assert set(call["inputs"]) == {"force", "resend"}
+    for path in (".github/actions/newsletter/action.yml", ".github/workflows/run.yml"):
+        text = "\n".join(line for line in (ROOT / path).read_text(encoding="utf-8").splitlines()
+                         if not line.lstrip().startswith("#"))
+        assert "RUN_ON_REST_DAY" not in text

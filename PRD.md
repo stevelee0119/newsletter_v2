@@ -15,12 +15,12 @@
 
 국방·군 법무 및 법조 분야 종사자를 위한 일간 뉴스 브리핑을 **완전 자동으로** 생성·발송하는 시스템.
 
-- 매일 **06:20 KST에 실행을 시작**해 생성 완료 즉시 텔레그램으로 뉴스레터 전문 발송(대기 로직 없음), 저장소 `newsletters/`에 아카이브 커밋. 2026-12-21 기준 06:20 KST 단일 트리거 + 즉시 발송 구조
+- 매일 **06:20 KST에 실행을 시작**해(이 저장소 운영은 토·일요일에 쉬고 월요일 호가 그 몫까지 싣는다 — §3.9) 생성 완료 즉시 텔레그램으로 뉴스레터 전문 발송(대기 로직 없음), 저장소 `newsletters/`에 아카이브 커밋. 2026-12-21 기준 06:20 KST 단일 트리거 + 즉시 발송 구조
 - 로컬 PC 전원 여부와 무관하게 동작 (**GitHub Actions** 클라우드 스케줄러 사용, 비용 0원)
 - 지정 키워드 171개를 구글 뉴스(선택: 네이버 검색 API)에서 검색 → **발송 시점 기준 24시간 이내 작성 기사만** 주요 매체(48개) 한정 수집 → **3단계 중복·과거 기사 필터링**(로컬 → Gemini 4 Hydrogen → 분류 모델: 이 저장소 운영은 Claude Opus 5.6, 기본 설정은 Gemini 4 Neon) → 변호사 수작업본 기준 섹션으로 분류 → 정형 일정 기사를 더해 수작업본과 같은 포맷으로 조판 → 발송
 
 ### 성공 기준
-1. 평일/주말 매일 06:20 KST 트리거 → 생성 완료 즉시 발송 (GitHub Actions `schedule` 이벤트 자체가 지연되면 수신도 그만큼 늦어짐 — §3.8 참조)
+1. 발행일(기본 설정: 매일, 이 저장소 운영: 월~금 — §3.9) 06:20 KST 트리거 → 생성 완료 즉시 발송 (GitHub Actions `schedule` 이벤트 자체가 지연되면 수신도 그만큼 늦어짐 — §3.8 참조)
 2. 동일 사건 중복 기사 ≤ 5%, 24시간 초과 과거 기사 ≤ 5%
 3. 1회 실행 비용(2026-12-25 기준, §5 비용): Claude 약 $1.04(3단계 Opus 5.6, 3차 실측) + Gemini 약 $0.93(2단계·주제 누락 점검의 기록분), 인프라 비용 0원
 4. 1회 실행 시간(수집~발송): 수 분 — 원문 본문 수집과 2단계 필터·3단계 분류(Opus 5.6 약 54초, Neon으로 대체된 날은 약 140초 — 3차 실측)가 대부분
@@ -49,7 +49,7 @@
 ## 3. 기능 요구사항
 
 ### 3.1 수집 (Collector) — `src/collect.py`, `src/naver.py`
-- 소스 1: Google News RSS 한국판 (`hl=ko&gl=KR&ceid=KR:ko`), 키워드별 개별 쿼리(`"키워드" when:1d`)
+- 소스 1: Google News RSS 한국판 (`hl=ko&gl=KR&ceid=KR:ko`), 키워드별 개별 쿼리(`"키워드" when:1d`. 수집 범위가 하루를 넘는 호는 그 일수로 찾는다 — `when:3d` 등, §3.9)
 - 소스 2(선택, 2026-12-18): 네이버 뉴스 검색 API(`src/naver.py`) — 2026-12-19부터 NAVER API HUB(네이버 클라우드 플랫폼) `GET https://naverapihub.apigw.ntruss.com/search/v1/news`, 헤더 `X-NCP-APIGW-API-KEY-ID`/`X-NCP-APIGW-API-KEY`(개발자센터 검색 API는 2026-07-31 신규 신청 중단·2027-06-30 종료, 공지 https://developers.naver.com/notice/article/32530). `NAVER_CLIENT_ID`·`NAVER_CLIENT_SECRET` Secret이 있을 때만. 같은 키워드를 `sort=date`·`display=100`으로 수집 범위를 벗어날 때까지 `naver_search.max_pages`(기본 5)쪽까지 넘긴다. 응답에 언론사 이름이 없어 원문 링크(`originallink`) 도메인을 `media_domains`로 언론사에 대응시키고, 네이버 제휴 매체는 `n.news.naver.com` 링크로 싣는다. 네이버 결과를 목록 앞에 두어 같은 (매체, 제목)이면 네이버 링크가 남는다. 키가 없거나 실패하면 건너뜀(그레이스풀 스킵). 요청 실패(시간 초과·5xx·인증 오류 등)가 `naver_search.max_consecutive_failures`(기본 8)번 연달아 나면 남은 키워드 요청을 내지 않는다 — API가 멈췄을 때 키워드 160여 개 × 15초 × 3회 재시도로 수집이 30분 넘게 늦어지는 것 방지
 - 키워드 (config.yaml에서 관리, 총 171개(특검 2 / 국방 72 / 법조 76 / 판결 18 / 평석 3) — 2026-12-18 변호사 수작업본(12-14~18) 제목 어휘로 확대, 2026-12-19 사용자 지시로 43개 추가: 국방 핵잠·방위비 분담금·군사합의·확장억제·K-방산·국방과학연구소·군검찰·국방부 검찰단·국방부 조사본부·방첩사·군인권보호관·군인사법·군사법원법·병역법·대체복무·NLL / 법조 대법원장·대법관·사법개혁·위헌·기소·압수수색·구속영장·수사권·형사소송법·권익위·인권위·중대재해·로스쿨·변호사시험·중대범죄수사청·검찰청 폐지·검찰개혁·보완수사권·수사·기소 분리·디지털포렌식·법률AI·전자소송·슈퍼로이어·AI 변호사 / 판결 전원합의체·헌법불합치·대법 확정. 2026-12-22 사용자 편집본 대조로 국방 5개 추가: 군부대·가혹행위·작전권·국방장관·밀리터리. 보훈 분야는 사용자 지시로 제외. 근거는 12-19 구글 24시간 실측(예: 핵잠·대법원장 100건 상한, 기소 88, 중수청 47, 공소청 39; 로톡·판결문 공개·파기자판은 주요 매체 0건이라 제외(슈퍼로이어·AI 변호사는 0건이지만 사용자 지시로 포함 — 네이버 본문 검색 보완)).  이전 확대 내역: 특검 / 국방(軍·장병·예비군·전작권·주한미군·방산·KF-21·드론·휴전·유엔 등 추가) / 법조·공직(내란·계엄·특수본·탄핵·검찰·검사·檢·대법·헌법재판소·헌법소원·청문회·가석방·국선·경찰 등 추가) / 판결(징역·무죄·집행유예·파기환송·원심 추가) / 평석(판례·평석·판례분석). 일정 키워드는 없앰(§3.4.1 일정은 별도 수집)
 - **포화 분할 검색(2026-12-18)**: 구글 RSS는 검색어당 100건·관련도순만 준다. 결과가 100건에 닿은 키워드는 같은 키워드를 미국 태평양시 날짜 단위(`"키워드" after:D before:D+1`, 구글 날짜 경계가 태평양시 — 실측 after:12-17 before:12-18 = KST 12-17 17:00~12-18 16:59)로 수집 범위에 걸친 날짜마다 다시 검색해 합친다(`split_saturated_queries`, 12-19 실측: 24개 키워드 → 48건 추가 검색)
@@ -170,7 +170,7 @@ Google News의 `pubDate`는 원문 재크롤링 시점으로 갱신되어 실제
 - **분류 전(resolve_links 직후)**: `filter_previously_sent`(최근 `history_dedupe_days`일 발송본, 당일 파일 제외 — 강제 재생성 대비)로 이미 실린 URL을 빼고(스킴·`www.`/`m.`·`/amp` 경로·끝 슬래시 정규화), `filter_resolved_freshness(drop_unverified=freshness_drop_unverified, defer_unresolved=True)`로 **과거로 확인된 기사**와 **원문은 열렸지만 발행일 표기가 아예 없는 매체 기사**(2026-12-18 사용자 지시: 이런 매체는 대상에서 제외)를 뺀다 — LLM 분류의 섹션 정원을 차지하지 못하게 함. 원문 링크가 아직 `news.google.com`인(미복원) 미확인 기사만 최종 링크 복원 재시도 기회를 위해 남김
 - **최종(분류·미복원 링크 재시도 후)**: `drop_unverified=freshness_drop_unverified`(기본 `true`)로 재판정 — 복원 재시도 후에도 발행일을 확인 못 한 기사까지 제외
 - 2026-12-10~18 발송본 307건 재판정 실측: 24시간 초과로 확인돼 빠지는 기사 7건(모두 JTBC `/video/`, 5월 기사 포함), 미확인 제외 7건(구글 링크 미복원 2, 홈페이지·게시판·법무법인 홍보 페이지 등 4, 날짜 표기 없는 소규모 매체 1)
-- 보조: 2단계(Gemini)·3단계 분류 LLM 입력에 오늘 날짜(KST)와 기사별 `published`(원문 발행 시점)를 넣어, 발행일이 오늘·전날보다 앞이면 과거 기사로 빼도록 프롬프트에 명시
+- 보조: 2단계(Gemini)·3단계 분류 LLM 입력에 오늘 날짜(KST)와 기사별 `published`(원문 발행 시점)를 넣어, 발행일이 오늘·전날보다 앞이면 과거 기사로 빼도록 프롬프트에 명시(수집 범위가 하루를 넘는 호는 실제 수집 기간을 기준으로 준다 — §3.9)
 
 ### 3.7 발송 (Deliverer) — `src/deliver.py`
 - **텔레그램 (유일 채널)**: 봇 API로 **전문(full text)** 발송 (4,000자 상한 기준 완결된 기사 항목·섹션 경계 단위로 분할해 제목-URL 분리나 빈 섹션 헤더 고립을 방지하고, 다중 청크 전송 시 청크 간 0.5초 간격 유지 및 청크별 지수 백오프 재시도 적용)
@@ -196,6 +196,21 @@ GitHub Actions `schedule` 이벤트는 `workflow_dispatch`(API 직접 트리거,
 4. 근본 해결책으로는 외부 스케줄러(예: cron-job.org)가 `workflow_dispatch` REST API를 직접 호출하는
    방식이 검토됐으나(`schedule` 큐를 완전히 우회) 외부 서비스 의존성 추가가 필요해 미적용 — 현재는
    단순 단일 스케줄 유지
+5. (2026-12-26 확인) 실행 기록(12-19~25)상 정시 실행은 매일 21:30 UTC경 `workflow_dispatch`로 들어오고, `schedule` 이벤트는
+   네 시간쯤 늦게 와 당일분이 있어 건너뛴다. 그래서 쉬는 요일은 cron에서 빼지 않고 프로그램이 판단한다(§3.9) — cron만 고치면
+   수동 실행으로 들어오는 주말 실행을 막지 못한다
+
+### 3.9 쉬는 요일과 쉰 다음 첫 호 (`rest_weekdays`, `src/rest_days.py`, 2026-12-26 사용자 지시)
+사용자 지시: 한국 기준 토·일요일에는 뉴스레터를 내지 않고, 쉰 다음 첫 평일(월요일) 호가 쉰 날에 냈다면 다뤘을 범위까지 —
+금요일 07시경부터 월요일 07시경까지 — 정리한다.
+
+- **설정**: 최상위 키 `rest_weekdays`(0=월 … 6=일의 정수 목록). 기본 `[]`(매일 발행 — 불러 쓰는 실행은 이전과 같다), 이 저장소 운영은 `[5, 6]`(`config.operating.yaml`). 목록이 아니거나 0~6 밖의 값, 모든 요일을 지정한 값은 수집 전에 오류로 끝낸다.
+- **쉬는 날**: 실행 시각의 KST 요일이 목록에 있으면 `generate()`가 수집 전에 끝낸다(산출물이 없어 커밋·발송 단계도 건너뛰고 워크플로는 성공으로 끝난다). `force`로도 만들지 않는다 — 매일의 정시 실행이 `workflow_dispatch`(force 기본값 `true`)로 들어오기 때문이다(§3.8의 5). 그날 꼭 내야 하면 env `RUN_ON_REST_DAY=true`(`newsletter.yml` 수동 실행 입력 `run_on_rest_day`)로만 연다. `run.yml`에는 이 입력을 두지 않는다(공개 입력은 v1 약속 — 불러 쓰는 쪽은 설정을 잠시 바꿔서 낸다).
+- **쉰 다음 첫 호**: 오늘 바로 앞에 이어진 쉬는 날 가운데 발송본(`newsletters/YYYY-MM-DD.md`)이 없는 날 수 `n`(최대 6)을 세어, 이번 실행에서만 `lookback_hours`를 `설정값 + 24×n`으로 넓힌다(월요일 = 72시간: 금 06:20경 ~ 월 06:20경). 쉬는 날에 `run_on_rest_day`로 냈다면 그날은 세지 않는다 — 그 호가 이미 다뤘다.
+- **넓어진 범위를 따르는 곳**: 수집 시효(구글·네이버·2차 동적 검색·전문 블로그), 구글 검색어의 기간(`when:Nd`), 네이버 키워드당 쪽 수(`max_pages × 일수`, API가 주는 최신 1,000건 = 10쪽까지), 신선도 재검증(분류 전·최종), 2단계·3단계 지시문의 과거 기사 기준('오늘·전날' 대신 시작일~오늘. 3단계 규칙 4에는 "이 기간에 처음 보도된 사실은 과거 기사가 아니다"와 "이미 지난 날짜의 일정을 미리 알리는 예고 기사는 우선하지 않고 결과 기사를 싣는다"를 덧붙인다), 재보도 판단용 최근 발송본 제목(`history_context_days + n`일).
+- **따르지 않는 곳**: 오늘의 주요 일정(§3.4.1)은 설정값 그대로다 — 그날의 일정만 싣는다. `candidate_limits`·`curation.total_limit`·주제 누락 점검 추가 수도 그대로다(월요일 호도 총량 60건).
+- 수집 범위가 하루인 호의 검색어·지시문은 글자 하나 바뀌지 않는다(`tests/test_rest_days_collect.py`·`tests/test_rest_days_prompts.py`).
+- **다루지 않는 것**: 법정 공휴일(1월 1일 등) — 요일만 본다. 실패해서 못 낸 평일의 몫 — 쉬는 요일만 센다.
 
 ---
 
@@ -233,6 +248,7 @@ GitHub Actions (cron 06:20 KST 1회)
 | 3차 분류 (최종 안전망; Claude 경로·Gemini 경로, 재전송·공급자 대체) | `src/classify.py` |
 | 국방·특검 주제 누락 점검·보충 매체 | `src/coverage.py` |
 | 기사 엄선 설정 해석·총량 상한 | `src/curation.py` |
+| 쉬는 요일 설정 해석·쉰 날 수·수집 기간 계산 | `src/rest_days.py` |
 | 조판 | `src/format_newsletter.py` |
 | 발송 (텔레그램) | `src/deliver.py` |
 | 오케스트레이션 (generate / send / run / paths) | `src/main.py` |
@@ -263,7 +279,7 @@ GitHub Actions (cron 06:20 KST 1회)
          (모든 파이썬 단계: 작업 폴더 program/, NEWSLETTER_DATA_DIR=<workspace>/data)
 ```
 
-- `run.yml`이 받는 값 — secrets: `GEMINI_API_KEY`(필수), `TELEGRAM_BOT_TOKEN`·`TELEGRAM_CHAT_ID`·`NAVER_CLIENT_ID`·`NAVER_CLIENT_SECRET`·`ANTHROPIC_API_KEY`(선택, 없으면 그 단계만 건너뜀). inputs: `force`(기본 `true`), `resend`(기본 `false`) — 뜻은 `newsletter.yml`의 수동 실행 입력과 같고, 둘 다 수동 실행(`workflow_dispatch`)일 때만 적용된다(예약 실행은 강제 재생성하지 않음). 동시 실행은 `concurrency: newsletter-run`으로 하나씩.
+- `run.yml`이 받는 값 — secrets: `GEMINI_API_KEY`(필수), `TELEGRAM_BOT_TOKEN`·`TELEGRAM_CHAT_ID`·`NAVER_CLIENT_ID`·`NAVER_CLIENT_SECRET`·`ANTHROPIC_API_KEY`(선택, 없으면 그 단계만 건너뜀). inputs: `force`(기본 `true`), `resend`(기본 `false`) — 뜻은 `newsletter.yml`의 수동 실행 입력과 같고, 둘 다 수동 실행(`workflow_dispatch`)일 때만 적용된다(예약 실행은 강제 재생성하지 않음). `newsletter.yml`의 수동 입력 `run_on_rest_day`(§3.9)는 `run.yml`에 없다. 동시 실행은 `concurrency: newsletter-run`으로 하나씩.
 - 호출된 워크플로 안의 `actions/checkout`은 기본으로 **부르는 쪽** 저장소를 내려받는다. 그래서 프로그램은 `job.workflow_repository`·`job.workflow_sha`로 따로 내려받는다 — `@v1`이든 `@v1.2.0`이든 부른 버전의 코드가 돈다.
 - 복합 액션에서는 `secrets`를 쓸 수 없어 키를 입력으로 넘긴다. 다른 계정에서 부를 때는 `secrets: inherit`를 쓸 수 없어 secret을 하나씩 적어 넘긴다.
 - 호출된 워크플로는 부르는 쪽이 준 `GITHUB_TOKEN` 권한을 낮출 수만 있다 → 받는 사람 파일에 `permissions: contents: write`가 있어야 발송본을 푸시할 수 있다.
@@ -293,7 +309,7 @@ GitHub Actions (cron 06:20 KST 1회)
 - 환경변수 `NEWSLETTER_CONFIG_OVERRIDE`가 가리키는 파일의 최상위 키를 기본 설정 위에 통째로 덮어쓴다. 상대 경로는 프로그램 폴더 기준이다. 빈 값은 지정하지 않은 것으로 보고, 가리키는 파일이 없으면 변수 이름이 든 오류로 끝낸다.
 - 적용 순서: 기본 `config.yaml` ← 이 파일 ← 데이터 폴더의 `config.yaml`. 값 없는 키·모르는 키·형식 오류 처리는 데이터 폴더 덮어쓰기와 같다. `generate`는 이 파일이 적용되면 `운영 설정 덮어쓰기: <파일> (<키>)`를 로그에 남긴다.
 - 지정하는 곳은 `newsletter.yml`의 작업 `env` 한 곳뿐이다(`NEWSLETTER_CONFIG_OVERRIDE: config.operating.yaml`). `run.yml`·복합 액션·`model-eval.yml`·시험·로컬 실행은 지정하지 않으므로 기본 설정 그대로 돈다(시험 `tests/test_operating_config.py`가 확인). 이것이 두 벌의 실행 단계(`newsletter.yml`과 복합 액션) 사이의 의도된 차이다.
-- `config.operating.yaml`(이 저장소 운영값): `classify_provider: anthropic`, `model: claude-opus-5-6`, `classify_thinking: adaptive`, `classify_effort: high`, `classify_max_tokens: 64000`, `classify_fallback: true`, `claude_classify_attempts: 2`. 앞의 다섯 값은 실측한 조건(`scripts/eval_models.py`의 `O56-high`)과 같아야 하며 시험이 묶는다. 같은 파일의 그 밖의 운영값: 기사 엄선 `curation: {enabled: true, total_limit: 60}`, `coverage_audit.max_additions` 5(§3.4). 되돌리기: 모델만 되돌리려면 `config.operating.yaml`에서 분류 키 7개(`classify_provider`·`model`·`classify_thinking`·`classify_effort`·`classify_max_tokens`·`classify_fallback`·`claude_classify_attempts`)만 지운다. `newsletter.yml`의 그 `env` 줄을 지우면 운영 설정 전체(기사 엄선·주제 누락 점검 5건 포함)가 기본값으로 돌아간다.
+- `config.operating.yaml`(이 저장소 운영값): `classify_provider: anthropic`, `model: claude-opus-5-6`, `classify_thinking: adaptive`, `classify_effort: high`, `classify_max_tokens: 64000`, `classify_fallback: true`, `claude_classify_attempts: 2`. 앞의 다섯 값은 실측한 조건(`scripts/eval_models.py`의 `O56-high`)과 같아야 하며 시험이 묶는다. 같은 파일의 그 밖의 운영값: 기사 엄선 `curation: {enabled: true, total_limit: 60}`, `coverage_audit.max_additions` 5(§3.4), 주말 쉼 `rest_weekdays: [5, 6]`(§3.9). 되돌리기: 모델만 되돌리려면 `config.operating.yaml`에서 분류 키 7개(`classify_provider`·`model`·`classify_thinking`·`classify_effort`·`classify_max_tokens`·`classify_fallback`·`claude_classify_attempts`)만 지운다. `newsletter.yml`의 그 `env` 줄을 지우면 운영 설정 전체(기사 엄선·주제 누락 점검 5건 포함)가 기본값으로 돌아간다.
 
 **PR 점검 — `selftest.yml`**: `pull_request`(코드·시험·워크플로 경로가 바뀐 경우)와 수동 실행. `permissions: contents: read`. 두 작업: `unit`(`pip install -r requirements.txt "pytest>=8,<10"` → `python -m pytest tests`), `layout`(프로그램을 `program/`에 내려받고 `data/config.yaml`에 `lookback_hours: 12`만 둔 뒤 복합 액션을 `mode: check`로 실행해 위치·덮어쓴 키가 맞는지, 데이터 폴더와 프로그램 폴더에 파일이 생기지 않는지 확인). 키를 쓰지 않고 커밋·발송도 없다. `run.yml` 전체 경로(생성·데이터만 커밋·발송)는 시작용 저장소에서 수동 실행으로만 확인한다 — 이 저장소에서 키와 함께 끝까지 돌리면 운영 발송본을 덮어쓰고 운영 채팅으로 다시 발송하기 때문이다.
 
@@ -343,7 +359,8 @@ GitHub Actions (cron 06:20 KST 1회)
 | `classify_effort` | 분류 `output_config.effort` (선택) | 모델 기본값 (운영 `high`) |
 | `classify_max_tokens` | 분류 출력 한도(사고 토큰 포함) | 8000 (운영 64000) |
 | `gemini_model` | 2단계 콘텐츠 필터에 사용할 Gemini 모델 (config 현재값 `gemini-4-hydrogen`, 키 미지정 시 코드 기본값) | `gemini-4-hydrogen` |
-| `lookback_hours` | 수집 시효(시간) | 24 |
+| `lookback_hours` | 수집 시효(시간). 쉰 다음 첫 호는 그 실행에서만 `+24×쉰 날 수`로 넓어진다(§3.9). 24를 넘는 값을 직접 지정해도 구글 검색 기간·네이버 쪽 수·지시문의 기간이 따라간다 | 24 |
+| `rest_weekdays` | 내지 않는 요일(0=월 … 6=일의 목록). 그날은 생성·발송하지 않고, 쉰 다음 첫 호가 쉰 날의 수집 범위까지 맡는다(§3.9) | `[]` (운영 `[5, 6]`) |
 | `freshness_drop_unverified` | 발행일 확인 불가 기사 제외(fail-closed) — 분류 전(원문 복원된 기사)·최종(전체) | `true` |
 | `history_dedupe_days` | 최근 N일 발송본에 실린 URL 재수록 금지(0이면 끔) | 7 |
 | `history_context_days` | 최근 N일(달력 기준) 발송본 기사 제목을 분류에 넘겨 새 진전 없는 재보도 탈락(0이면 끔) | 2 |
@@ -445,6 +462,7 @@ GitHub Actions (cron 06:20 KST 1회)
 | **분류 모델 대체가 조용히 이어짐(2026-12-25)** | Claude 크레딧 소진, 키 만료·권한 문제, 조직의 데이터 보관 설정 변경(Opus 5.6은 30일 보관이 필요해 무보관(ZDR) 조직의 키는 400으로 거절된다) 등으로 매일 Neon으로 대체되면 Gemini 비용이 다시 나간다. 대응: 실행 페이지의 `분류 모델 대체` 경고와 로그(`3단계 분류 모델: …`). 한계: 경고는 실행 페이지에만 보이고 알림(메일·텔레그램)은 오지 않는다 |
 | **Opus 5.6 전환 근거의 한계(2026-12-25)** | 근거는 하루치 후보 3회 반복 측정 한 번이고, 심사가 후보와 같은 회사 모델이며, 3단계 출력만 채점했다(§4 3차 실측 결과의 한계). 대응: 발송본 품질이 나빠 보이면 `config.operating.yaml`의 분류 키 7개를 지워 Neon으로 되돌린다(`newsletter.yml`의 `NEWSLETTER_CONFIG_OVERRIDE` 줄을 지우면 기사 엄선까지 함께 꺼진다 — §4 운영 설정 파일). Claude 2회와 Neon 3회가 모두 실패하는 날은 생성이 10분 이상 늦어진다 — 출력 한도에서 끊기는 실패는 시도마다 64K 토큰까지 받아 더 길다(작업 제한 90분 안) |
 | **기사 엄선으로 인한 누락(2026-12-25)** | 엄선은 재현율과 맞바꾼다. 2026-12-18 대조에서 수작업본과의 일치가 4~6건/33~40건이어서 후보·정원을 넓힌 것이 분량 증가의 원인이었고, 엄선은 그 반대 방향이다. 선정 기준이 모델 판단이라 날마다 흔들릴 수 있고(3차 실측의 반복 일치 0.877), 실제 모델로 검증하지 않은 채 적용한다. 총량 상한의 코드 단계는 섹션 사이의 중요도를 비교하지 못한다. 대응: 뺀 기사는 로그와 `out/trace.json`에 남으므로 발송본과 대조해 기준을 조정한다. `config.operating.yaml`의 `curation.enabled: false`로 즉시 되돌린다. 분류 모델 전환(Opus 5.6)과 같은 PR이라 첫 실행에서 두 변화가 함께 나타난다 — 원인을 가르려면 하나를 끄고 본다 |
+| **쉰 다음 첫 호의 한계(2026-12-26)** | 월요일 호는 사흘치를 한 번에 다룬다. (1) 네이버 검색 API는 키워드당 최신 1,000건까지만 준다 — 기사가 아주 많은 키워드는 금요일분이 잘릴 수 있다(구글의 날짜 분할 재검색이 일부 메운다). (2) 후보 상한(`candidate_limits`)과 총량 상한(60건)이 그대로라 사흘치가 하루치와 같은 자리에서 경쟁한다 — 금·토의 중간 중요도 기사는 평일보다 더 많이 빠진다. (3) 수집·링크 복원 요청이 늘어 실행이 길어지고 구글 429 가능성이 커진다. (4) 지시문의 기간 문구는 단위 시험으로만 확인했고 실제 모델의 판단은 첫 월요일 호에서 처음 확인된다. (5) 법정 공휴일은 쉬지 않는다. 대응: 첫 월요일 호의 로그(수집 범위·후보 수·선정 수)와 발송본을 확인하고, 모자라면 월요일만 상한을 올리는 방안을 검토 |
 
 ---
 
@@ -465,6 +483,7 @@ GitHub Actions (cron 06:20 KST 1회)
 | M11 | 이 저장소 3단계 분류를 Claude Opus 5.6으로 전환(실패 시 재전송 뒤 Gemini 4 Neon 대체) — 운영 설정 파일(`NEWSLETTER_CONFIG_OVERRIDE`·`config.operating.yaml`), Claude 재전송, 대체 경고. 근거: 3차 실측(2026-12-25), 사용자 결정. 불러 쓰는 실행의 기본 설정은 그대로 | 2026-12-25 |
 | M12 | 기사 엄선 — 선택 설정 `curation`(주요·관심 뉴스만, 같은 쟁점 압축, 총량 상한 60건, 주제 누락 점검 5건). 이 저장소 운영에만 적용, 기본 설정은 그대로. 사용자 결정(2026-12-25) | 2026-12-25 |
 | M13 | '오늘의 조간 1면 톱' 기능 삭제 — 모듈·조판 섹션·설정 키 `frontpage`·시험용 명령. 사용자 지시(2026-12-25) | 2026-12-25 |
+| M14 | 주말 쉼 — 선택 설정 `rest_weekdays`(이 저장소 운영 토·일), 쉰 다음 첫 호가 쉰 날의 수집 범위까지 맡음(검색 기간·네이버 쪽 수·지시문 기간 연동), 수동 입력 `run_on_rest_day`. 사용자 지시(2026-12-26) | 2026-12-26 |
 | 추후 | 임시 서브섹션 운영, 수신자 확대, 품질 튜닝, 2단계 hydrogen 전환 측정, `newsletter.yml`을 `run.yml` 호출로 통합, 측정 묶음의 '현행' 기준을 운영 조건(Opus 5.6)으로 갱신, 보조 단계(2단계·주제 누락 점검·최종 중복 점검)의 Claude 전환 여부 측정 | 백로그 |
 
 ---

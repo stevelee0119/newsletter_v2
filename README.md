@@ -2,7 +2,7 @@
 
 국방·군 법무 및 법조 분야 종사자를 위한 **일간 뉴스 브리핑을 완전 자동으로 생성·발송**하는 프로그램입니다.
 
-매일 **06:20 KST에 실행을 시작**해 생성이 끝나는 대로 즉시 텔레그램으로 뉴스레터 전문을 발송하고 저장소 `newsletters/`에 아카이브를 커밋합니다(생성은 보통 수 분 — GitHub Actions `schedule` 이벤트 자체가 지연되면 그만큼 늦게 시작될 수 있음). GitHub Actions에서 클라우드로 자동 실행되므로 **로컬 PC를 켜둘 필요가 없고, 인프라 비용도 들지 않습니다.**
+매일 **06:20 KST에 실행을 시작**해 생성이 끝나는 대로 즉시 텔레그램으로 뉴스레터 전문을 발송하고 저장소 `newsletters/`에 아카이브를 커밋합니다. 이 저장소의 발송은 **토·일요일에 쉬고, 월요일 호가 금요일 아침부터 월요일 아침까지의 기사를 함께 정리**합니다(2026-12-26, 설정 `rest_weekdays` — 기본 설정은 매일 발행). (생성은 보통 수 분 — GitHub Actions `schedule` 이벤트 자체가 지연되면 그만큼 늦게 시작될 수 있음). GitHub Actions에서 클라우드로 자동 실행되므로 **로컬 PC를 켜둘 필요가 없고, 인프라 비용도 들지 않습니다.**
 
 ### 한눈에 보기
 
@@ -45,6 +45,7 @@
 - **신선도 검증**: 수집 시 Google News 발행 시각으로 1차 필터링 → 원문 페이지의 실제 발행 시각(메타태그·JSON-LD `datePublished`/`uploadDate`·`입력 YYYY.MM.DD HH:MM` 표기, 없으면 네이버 API `pubDate` → URL 날짜 순)으로 분류 전·최종 2회 재검증. 발행일 표기가 아예 없는 매체 기사는 분류 전에 제외(fail-closed). Google이 재크롤링한 과거 기사의 `pubDate`를 최신으로 갱신하는 경우를 막음
 - **재수록 금지**: 최근 7일 발송본에 이미 실린 기사 URL은 다시 싣지 않음
 - **텔레그램 발송**: 전문을 4,000자 이내 기사·섹션 경계 단위로 나눠 발송(청크별 자동 재시도). 발송 시 기사가 아닌 제목·대제목·소제목·끝 표시(`//끝//`)는 진하게 표시(HTML)
+- **주말 쉼(선택, 2026-12-26)**: 설정 `rest_weekdays`에 적은 요일에는 생성·발송하지 않고(강제 재생성으로도 만들지 않음), 쉰 다음 첫 호가 쉰 날의 수집 범위까지 맡습니다 — 수집 시효, 구글 검색 기간, 네이버 쪽 수, 분류 지시문의 과거 기사 기준이 함께 넓어집니다. 기본은 꺼짐(매일 발행)이고 이 저장소는 토·일요일을 쉽니다. 쉬는 날에도 내려면 수동 실행에서 `run_on_rest_day`를 켭니다. 법정 공휴일은 다루지 않습니다
 - **06:20 트리거 + 즉시 발송**: 매일 06:20 KST 1회 트리거(06:30 아침 브리핑 전에 생성되도록 2026-12-21 변경 — 이전 06:47, 그 전 05:07), 생성 완료 즉시 발송(대기 로직 없음). 다만 GitHub Actions `schedule` 이벤트 자체가 `workflow_dispatch`(매번 수 초 내 시작)보다 훨씬 느린 별도 큐를 타 수십 분~수 시간 지연될 수 있다는 점은 구조적 한계로 남아있음
 
 ## 동작 방식
@@ -90,7 +91,7 @@
 ```
 newsletter_v2/
 ├── config.yaml                    # 키워드·섹션 분량·언론사 순위 등 전체 설정 (기본 설정)
-├── config.operating.yaml          # 이 저장소 매일 발송에만 덮어쓰는 운영 설정 (3단계 분류 = Claude Opus 5.6, 기사 엄선)
+├── config.operating.yaml          # 이 저장소 매일 발송에만 덮어쓰는 운영 설정 (3단계 분류 = Claude Opus 5.6, 기사 엄선, 주말 쉼)
 ├── requirements.txt                # Python 의존성
 ├── PRD.md / SETUP.md / CLAUDE.md   # 제품 요구사항 / 최초 설정 가이드 / 작업 규칙
 ├── CHANGELOG.md                    # 버전별 변경 기록 (불러 쓰는 사람 관점)
@@ -100,6 +101,7 @@ newsletter_v2/
 │   ├── dynamic.py                  # 2차 동적 검색 (많이 보도된 사건 핵심어 생성·재검색)
 │   ├── coverage.py                 # 국방·특검 주제 누락 점검, 보충 매체(국방일보) 처리
 │   ├── curation.py                 # 기사 엄선(선택): 설정 해석, 총량 상한
+│   ├── rest_days.py                # 주말 쉼(선택): 쉬는 요일 설정 해석, 쉰 날 수, 수집 기간
 │   ├── expert_feeds.py             # 해외 국제법 전문 블로그 RSS 수집
 │   ├── naver.py                    # 네이버 뉴스 검색 API 수집 (선택 — 키 없으면 건너뜀)
 │   ├── schedules.py                # 오늘의 주요 일정 정형 기사 검색
@@ -128,13 +130,17 @@ newsletter_v2/
 │   ├── test_curation.py            # 기사 엄선: 총량 상한 함수
 │   ├── test_curation_prompts.py    # 기사 엄선: 지시문(꺼져 있으면 그대로)
 │   ├── test_curation_generate.py   # 기사 엄선: 생성 흐름에서의 총량
+│   ├── test_rest_days.py           # 주말 쉼: 설정 해석, 쉰 날 수, 수집 기간
+│   ├── test_rest_days_generate.py  # 주말 쉼: 쉬는 날은 만들지 않음, 쉰 다음 첫 호의 수집 범위
+│   ├── test_rest_days_collect.py   # 주말 쉼: 구글 검색 기간·네이버 쪽 수가 범위를 따름
+│   ├── test_rest_days_prompts.py   # 주말 쉼: 지시문의 과거 기사 기준(하루짜리 호는 그대로)
 │   ├── test_eval_models.py         # 모델 비교 실측 스크립트 (API 호출 없이)
 │   └── test_contract.py            # run.yml의 secrets·inputs 이름 (v1 약속 범위)
 ├── newsletters/                    # 발송된 뉴스레터 아카이브 (자동 커밋됨)
 └── .github/
     ├── actions/newsletter/action.yml  # 생성·커밋·발송 단계 (run.yml이 쓰는 내부 구성)
     └── workflows/
-        ├── newsletter.yml          # 이 저장소의 스케줄러 (06:20 KST 1회 실행, selection-trace 아티팩트 업로드)
+        ├── newsletter.yml          # 이 저장소의 스케줄러 (06:20 KST 1회 실행 — 쉬는 요일은 프로그램이 건너뜀, selection-trace 아티팩트 업로드)
         ├── pages.yml               # GitHub Pages 정적 웹 아카이브·RSS 자동 배포
         ├── run.yml                 # 다른 저장소가 버전을 지정해 부르는 진입점 (@v1)
         ├── selftest.yml            # PR 점검 (단위 시험·배치 점검, 키 없음)
@@ -235,7 +241,8 @@ python -m src.main run
 | `gemini_content_filter` | (선택) `false`이면 2단계 Gemini 콘텐츠 필터를 생략(3단계가 같은 판단 수행). 기본 `true` |
 | `final_duplicate_check` | (선택) 분류 뒤 선정 기사만 Gemini로 다시 확인해 섹션을 달리한 같은 사건 기사를 뺀다(기본 `true`, 키 없으면 건너뜀) |
 | `gemini_model` | 2단계 콘텐츠 필터에 사용할 Gemini 모델 (현재 `gemini-4-hydrogen` — 2026-12-12 flash에서 전환, 최근 기사를 과거로 잘못 빼는 오판 감소. `GEMINI_API_KEY` 미설정 시 건너뜀). 실행 로그에 토큰 사용량(in/out/thinking)을 남김 |
-| `lookback_hours` | 수집 시효 — 발송 시각 기준 몇 시간 이내 기사만 포함 (기본 24) |
+| `lookback_hours` | 수집 시효 — 발송 시각 기준 몇 시간 이내 기사만 포함 (기본 24). 24를 넘기면 구글 검색 기간·네이버 쪽 수·분류 지시문의 기간도 따라갑니다 |
+| `rest_weekdays` | 내지 않는 요일 목록(0=월 … 6=일, 기본 `[]` = 매일 발행). 그날은 생성·발송하지 않고, 쉰 다음 첫 호가 쉰 날 수만큼 수집 시효를 넓혀(하루당 24시간) 그 몫까지 싣습니다. 예: `[5, 6]`이면 토·일 쉼, 월요일 호 = 72시간 |
 | `freshness_drop_unverified` | 원문·URL 어디서도 발행일을 확인 못 한 기사(날짜 표기 없는 매체 등) 제외 — 분류 전부터 적용 (기본 `true`, `false`면 통과) |
 | `history_dedupe_days` | 최근 N일 발송본에 실린 URL 재수록 금지 (기본 7, 0이면 끔) |
 | `history_context_days` | 최근 N일 발송본 기사 제목을 분류에 넘겨 새 진전 없는 같은 사건 재보도 제외 (기본 2, 0이면 끔) |
@@ -262,7 +269,7 @@ python -m src.main run
 | `schedules` | 오늘의 주요 일정 기사 목록(검색어·제목 형식·매체·요일·언론사 RSS) |
 | `fixed_links` | 뉴스레터 말미에 고정으로 붙는 링크 |
 
-실행 시각은 [`.github/workflows/newsletter.yml`](.github/workflows/newsletter.yml)의 cron으로 조정합니다. 당일분을 텔레그램으로 다시 보내려면 수동 실행에서 `force=false`, `resend=true`를 고릅니다.
+실행 시각은 [`.github/workflows/newsletter.yml`](.github/workflows/newsletter.yml)의 cron으로 조정합니다. 당일분을 텔레그램으로 다시 보내려면 수동 실행에서 `force=false`, `resend=true`를 고릅니다. 쉬는 요일(이 저장소는 토·일)에 한 번 내려면 수동 실행에서 `run_on_rest_day`를 켭니다 — 그날 낸 몫은 월요일 호에 다시 싣지 않습니다.
 
 ## 발송 채널
 
