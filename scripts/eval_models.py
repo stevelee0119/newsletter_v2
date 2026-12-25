@@ -18,6 +18,7 @@ import logging
 import os
 import statistics
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -146,24 +147,95 @@ def payload(cands: list[dict]) -> list[dict]:
 
 # ---------------- 심사 ----------------
 
-def _judge_call(system: str, user: str, schema: dict) -> tuple[dict, dict]:
+def judge_request(system: str, shared: str, tail: str, schema: dict) -> dict:
+    """심사 요청 본문. shared(후보 목록)까지가 캐시되는 앞부분이고, tail(조건별 편집 결과)만 호출마다 다르다.
+
+    한 번의 측정에서 심사 호출들은 수십만 토큰짜리 후보 목록이 같다. 앞부분이 글자 하나까지 같아야 캐시가
+    읽히므로 호출마다 달라지는 내용은 tail에만 둔다.
+    """
+    return {
+        "model": JUDGE_MODEL,
+        "max_tokens": 64000,
+        "system": system,
+        "thinking": {"type": "adaptive"},
+        "output_config": {"effort": JUDGE_EFFORT, "format": {"type": "json_schema", "schema": schema}},
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": shared, "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": tail},
+        ]}],
+    }
+
+
+def judge_verdict(msg) -> dict:
+    """심사 응답의 채점 결과. 끝까지 오지 않았거나(거부·출력 한도·스키마 불일치) 읽을 수 없으면 빈 dict."""
+    if msg.stop_reason != "end_turn":
+        return {}
+    texts = [b.text for b in msg.content if getattr(b, "type", None) == "text"]
+    try:
+        return json.loads(texts[-1]) if texts else {}
+    except ValueError:
+        return {}
+
+
+def _judge_call(system: str, shared: str, tail: str, schema: dict,
+                started: threading.Event | None = None) -> tuple[dict, dict]:
+    """심사 모델을 한 번 부른다. started를 넘기면 응답 내용이 흘러나오기 시작할 때 알린다(캐시가 읽히는 시점)."""
     client = anthropic.Anthropic()
-    with client.messages.stream(
-        model=JUDGE_MODEL,
-        max_tokens=64000,
-        system=system,
-        thinking={"type": "adaptive"},
-        output_config={"effort": JUDGE_EFFORT, "format": {"type": "json_schema", "schema": schema}},
-        messages=[{"role": "user", "content": user}],
-    ) as stream:
+    with client.messages.stream(**judge_request(system, shared, tail, schema)) as stream:
+        for event in stream:
+            if started is not None and event.type == "content_block_start":
+                started.set()
         msg = stream.get_final_message()
     u = msg.usage
+    written = getattr(u, "cache_creation_input_tokens", 0) or 0
+    read = getattr(u, "cache_read_input_tokens", 0) or 0
     meta = {"stop_reason": msg.stop_reason, "input_tokens": u.input_tokens, "output_tokens": u.output_tokens,
-            "cost_usd": cost(JUDGE_MODEL, u.input_tokens, u.output_tokens)}
-    if msg.stop_reason == "refusal":
-        return {}, meta
-    text = next(b.text for b in msg.content if getattr(b, "type", None) == "text")
-    return json.loads(text), meta
+            "cache_write_tokens": written, "cache_read_tokens": read,
+            "cost_usd": cost(JUDGE_MODEL, u.input_tokens, u.output_tokens, written, read)}
+    return judge_verdict(msg), meta
+
+
+def run_judges(jobs: list, workers: int = 10) -> list:
+    """심사 작업 (캐시 키, 함수(started)) 목록을 실행한다. 결과는 jobs 순서.
+
+    동시에 보낸 요청은 서로가 쓰는 캐시를 읽지 못한다. 그래서 캐시 키(= 요청 앞부분)가 같은 묶음마다 하나를
+    먼저 보내고, 그 응답이 흘러나오기 시작한 뒤(또는 그 작업이 끝난 뒤) 나머지를 보낸다.
+    """
+    results: list = [None] * len(jobs)
+    groups: dict[str, list[int]] = {}
+    for i, (key, _) in enumerate(jobs):
+        groups.setdefault(key, []).append(i)
+
+    def run_group(idxs: list[int]) -> None:
+        started = threading.Event()
+
+        def first():
+            try:
+                return jobs[idxs[0]][1](started)
+            finally:
+                started.set()  # 먼저 보낸 호출이 알리지 못하고 끝나도 나머지를 막지 않는다
+
+        with ThreadPoolExecutor(max_workers=min(len(idxs), workers)) as ex:
+            head = ex.submit(first)
+            started.wait()
+            rest = [ex.submit(jobs[i][1], None) for i in idxs[1:]]
+            for i, f in zip(idxs, [head, *rest]):
+                results[i] = f.result()
+
+    if groups:
+        with ThreadPoolExecutor(max_workers=len(groups)) as ex:
+            list(ex.map(run_group, groups.values()))
+    return results
+
+
+def judged(r: dict, call) -> dict:
+    """심사 결과를 실행 기록에 붙인다. 심사 호출이 실패하면 그 실행만 채점 없음으로 남긴다(보고서는 계속 만든다)."""
+    try:
+        r["judge"], r["judge_meta"] = call()
+    except Exception as e:
+        log.warning("심사 실패 %s #%s: %s", r.get("cond"), r.get("rep"), e)
+        r["judge"], r["judge_meta"] = {}, {"error": str(e)[:500]}
+    return r
 
 
 J3_SCHEMA = {
@@ -235,18 +307,23 @@ J2_SYSTEM = """당신은 뉴스 중복·과거 기사 판정의 심사관이다.
 - notes: 판단 근거 요약(3문장 이내)"""
 
 
-def judge_stage3(cands: list[dict], sections_ids: dict, summary: str, limits: dict, today: str) -> tuple[dict, dict]:
+def _shared(cands: list[dict], today: str) -> str:
+    """심사 호출들이 함께 쓰는 앞부분(오늘 날짜·후보 목록)."""
+    return f"오늘 날짜(KST): {today}\n\n후보 기사 목록:\n{json.dumps(payload(cands), ensure_ascii=False)}"
+
+
+def judge_stage3(cands: list[dict], sections_ids: dict, summary: str, limits: dict, today: str,
+                 started: threading.Event | None = None) -> tuple[dict, dict]:
     system = J3_SYSTEM.format(section_desc=SECTION_DESC, limits=_limits_rule(limits))
-    user = (f"오늘 날짜(KST): {today}\n\n후보 기사 목록:\n{json.dumps(payload(cands), ensure_ascii=False)}\n\n"
-            f"편집 결과(섹션별 id, 중요도 순):\n{json.dumps(sections_ids, ensure_ascii=False)}\n\n"
+    tail = (f"\n\n편집 결과(섹션별 id, 중요도 순):\n{json.dumps(sections_ids, ensure_ascii=False)}\n\n"
             f"daily_summary: {summary}")
-    return _judge_call(system, user, J3_SCHEMA)
+    return _judge_call(system, _shared(cands, today), tail, J3_SCHEMA, started)
 
 
-def judge_stage2(cands: list[dict], groups: list, stale: list, today: str) -> tuple[dict, dict]:
-    user = (f"오늘 날짜(KST): {today}\n\n후보 기사 목록:\n{json.dumps(payload(cands), ensure_ascii=False)}\n\n"
-            f"같은 사건 그룹: {json.dumps(groups)}\n과거 기사 판정 id: {json.dumps(stale)}")
-    return _judge_call(J2_SYSTEM, user, J2_SCHEMA)
+def judge_stage2(cands: list[dict], groups: list, stale: list, today: str,
+                 started: threading.Event | None = None) -> tuple[dict, dict]:
+    tail = f"\n\n같은 사건 그룹: {json.dumps(groups)}\n과거 기사 판정 id: {json.dumps(stale)}"
+    return _judge_call(J2_SYSTEM, _shared(cands, today), tail, J2_SCHEMA, started)
 
 
 # ---------------- 실행 ----------------
