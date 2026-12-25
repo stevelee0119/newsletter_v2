@@ -1,0 +1,56 @@
+name: newsletter-run
+
+# 다른 저장소가 버전을 지정해 부르는 공개 진입점. 이름·secrets·inputs는 v1 동안 바꾸지 않는다(CHANGELOG.md, PRD.md).
+on:
+  workflow_call:
+    inputs:
+      force:
+        description: "수동 실행일 때 당일분이 있어도 다시 생성할지 (예약 실행에는 적용 안 됨)"
+        type: boolean
+        default: true
+      resend:
+        description: "수동 실행에서 force=false와 함께 켜면 당일 발송본을 텔레그램으로 재발송"
+        type: boolean
+        default: false
+    secrets:
+      GEMINI_API_KEY: { required: true }
+      TELEGRAM_BOT_TOKEN: { required: false }
+      TELEGRAM_CHAT_ID: { required: false }
+      NAVER_CLIENT_ID: { required: false }
+      NAVER_CLIENT_SECRET: { required: false }
+      ANTHROPIC_API_KEY: { required: false }
+
+permissions:
+  contents: write
+
+jobs:
+  newsletter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    concurrency:
+      group: newsletter-run
+      cancel-in-progress: false
+    steps:
+      - name: 부르는 쪽 저장소 (설정·발송본)
+        uses: actions/checkout@v7
+        with:
+          path: data
+      - name: 프로그램 (부른 버전 그대로)
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: program
+      - uses: ./program/.github/actions/newsletter
+        with:
+          program-path: program
+          data-path: data
+          mode: run
+          force: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
+          resend: ${{ github.event_name == 'workflow_dispatch' && inputs.resend }}
+          gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
+          telegram-bot-token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          telegram-chat-id: ${{ secrets.TELEGRAM_CHAT_ID }}
+          naver-client-id: ${{ secrets.NAVER_CLIENT_ID }}
+          naver-client-secret: ${{ secrets.NAVER_CLIENT_SECRET }}
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
