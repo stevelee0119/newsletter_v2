@@ -166,3 +166,7 @@ python -m src.main run
 - **[CLAUDE.md](CLAUDE.md)** — 저장소 작업 규칙 (문서 동기화·검증 원칙 등)
 - **[config.yaml](config.yaml)** — 키워드·섹션·언론사 순위 설정
 - **[newsletters/](newsletters/)** — 발송된 뉴스레터 아카이브
+
+## 라이선스
+
+이 저장소의 코드는 [Apache License 2.0](LICENSE)으로 배포합니다. `newsletters/`에 실린 기사 제목과 링크는 각 언론사의 저작물이며 이 라이선스의 대상이 아닙니다.
