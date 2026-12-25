@@ -37,7 +37,7 @@ from .expert_feeds import fetch_expert_posts, one_per_feed
 from .format_newsletter import format_newsletter, frontpage_lines
 from .frontpage import fetch_frontpages
 from .schedules import fetch_schedules
-from .settings import load_config, read_override, resolve_paths
+from .settings import load_config, read_operating, read_override, resolve_paths
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("main")
@@ -116,6 +116,9 @@ def generate(force: bool = False) -> bool:
     if PATHS.data_dir != PATHS.root:
         log.info("데이터 폴더: %s (설정 덮어쓰기: %s)", PATHS.data_dir,
                  ", ".join(sorted(map(str, read_override(PATHS)))) or "없음")
+    if PATHS.operating_config:
+        log.info("운영 설정 덮어쓰기: %s (%s)", PATHS.operating_config.name,
+                 ", ".join(sorted(map(str, read_operating(PATHS)))) or "없음")
     # 환경변수 FORCE_GENERATE=true이거나 매개변수 force=True이면 강제 재생성 허용
     is_forced = force or os.environ.get("FORCE_GENERATE", "").lower() in ("1", "true", "yes")
     if archive.exists() and not is_forced:
@@ -297,6 +300,8 @@ def main() -> None:
             "override_keys": sorted(map(str, read_override(PATHS))),
             "archive_dir": str(PATHS.archive_dir),
             "out_dir": str(PATHS.out_dir),
+            "operating_config": str(PATHS.operating_config) if PATHS.operating_config else None,
+            "operating_keys": sorted(map(str, read_operating(PATHS))),
         }, ensure_ascii=False))
     elif cmd == "run":
         if generate(force=force):
