@@ -173,6 +173,17 @@ def _rss_url(keyword: str, query: str | None = None) -> str:
     return f"{RSS_BASE}?{urllib.parse.urlencode({'q': query, 'hl': 'ko', 'gl': 'KR', 'ceid': 'KR:ko'})}"
 
 
+def _window_query(keyword: str, lookback_hours: float) -> str | None:
+    """수집 범위가 하루를 넘으면 그 일수만큼 찾는 검색어, 하루 이내면 None(기본 검색어 'when:1d' 그대로).
+
+    쉰 다음 첫 호는 수집 범위가 며칠로 늘어난다 — 'when:1d'로는 그 앞 날짜의 기사를 구글에서 받지 못한다.
+    """
+    from .rest_days import window_days
+
+    days = window_days(lookback_hours)
+    return None if days == 1 else f'"{keyword}" when:{days}d'
+
+
 def _split_queries(keyword: str, since: datetime, now: datetime) -> list[str]:
     """포화 키워드를 태평양시 날짜 단위 검색어로 나눈다(수집 범위에 걸친 날짜마다 1개)."""
     start = since.astimezone(_GOOGLE_DATE_TZ).date()
@@ -527,16 +538,18 @@ def _run_rss_jobs(
 def collect_all(config: dict) -> list[dict]:
     """config의 전체 키워드를 수집한다.
 
-    1) 구글 뉴스 RSS — 키워드별 '"키워드" when:1d' 병렬 조회(실패분 쿨다운 후 재수집).
+    1) 구글 뉴스 RSS — 키워드별 '"키워드" when:1d' 병렬 조회(실패분 쿨다운 후 재수집). 수집 범위(lookback_hours)가
+       하루를 넘으면 그 일수만큼 찾는다('when:3d' 등).
     2) 결과가 RSS 상한(100건)에 닿은 키워드는 태평양시 날짜 단위로 나눠 다시 조회해 합친다
        (split_saturated_queries, 기본 true).
     3) 네이버 뉴스 검색 API(선택, 키 있을 때만) — naver.collect_naver 참고.
     4) 언론사 표기를 표준 이름으로 바꾸고 주요 매체(major_media_only)만 남긴다.
     """
     now = datetime.now(timezone.utc)
-    since = now - timedelta(hours=config.get("lookback_hours", 28))
+    lookback = config.get("lookback_hours", 28)
+    since = now - timedelta(hours=lookback)
 
-    jobs = [(kw, cat, None) for cat, kws in config["keywords"].items() for kw in kws]
+    jobs = [(kw, cat, _window_query(kw, lookback)) for cat, kws in config["keywords"].items() for kw in kws]
     results, counts = _run_rss_jobs(jobs, since, "1차 수집")
 
     if config.get("split_saturated_queries", True):

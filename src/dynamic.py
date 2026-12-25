@@ -85,7 +85,7 @@ def expand(articles: list[dict], config: dict) -> list[dict]:
         log.warning("google-genai 패키지 미설치 — 2차 동적 검색 건너뜀")
         return []
 
-    from .collect import MediaResolver, _run_rss_jobs
+    from .collect import MediaResolver, _run_rss_jobs, _window_query
     from .dedupe import dedupe
 
     top_n = int(opts.get("top_clusters", 40))
@@ -113,8 +113,9 @@ def expand(articles: list[dict], config: dict) -> list[dict]:
     log.info("2차 동적 검색어 %d개: %s", len(queries), ", ".join(f"{q}({c})" for q, c in queries))
 
     now = datetime.now(timezone.utc)
-    since = now - timedelta(hours=config.get("lookback_hours", 28))
-    results, _ = _run_rss_jobs([(q, c, None) for q, c in queries], since, "2차 동적 검색")
+    lookback = config.get("lookback_hours", 28)
+    since = now - timedelta(hours=lookback)
+    results, _ = _run_rss_jobs([(q, c, _window_query(q, lookback)) for q, c in queries], since, "2차 동적 검색")
     try:
         from .naver import collect_naver
 

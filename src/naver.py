@@ -166,9 +166,13 @@ def collect_naver(config: dict, since: datetime) -> list[dict]:
         log.info("네이버 API 키 없음 — 네이버 뉴스 검색 건너뜀")
         return []
     from .collect import MediaResolver
+    from .rest_days import window_days
 
     resolver = MediaResolver(config)
-    max_pages = max(1, min(int(opts.get("max_pages", 5)), _MAX_START // _DISPLAY))
+    # 수집 범위가 며칠이면(쉰 다음 첫 호) 그 일수만큼 더 넘겨 본다 — 최신순이라 앞 날짜 기사는 뒤쪽에 있다.
+    # API가 주는 한도(키워드당 최신 1,000건)는 넘지 못한다. 범위 밖 기사를 만나면 어차피 일찍 멈춘다.
+    pages = int(opts.get("max_pages", 5)) * window_days(config.get("lookback_hours", 24))
+    max_pages = max(1, min(pages, _MAX_START // _DISPLAY))
     jobs = [(kw, cat) for cat, kws in config["keywords"].items() for kw in kws]
     session = requests.Session()
     session.headers.update(auth_headers(cid, secret))
