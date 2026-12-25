@@ -11,6 +11,7 @@ import logging
 import os
 from typing import Callable
 
+from .curation import curation_options
 from .dedupe import _different_stage, _is_similar, _priority_score, _significant_tokens, normalize_title
 
 log = logging.getLogger(__name__)
@@ -48,7 +49,12 @@ def audit_pool(articles: list[dict], config: dict) -> list[dict]:
     return pool[:limit]
 
 
-def _prompt(sections: dict[str, list[dict]], pool: list[dict], recent_titles: list[str]) -> str:
+# 기사 엄선(config curation)을 켰을 때만 더하는 조건 — 없으면 3단계가 중요도가 낮아 뺀 주제를 이 단계가 되살린다
+CURATED_LINE = ("- 독자가 오늘 꼭 알아야 할 주요 주제만 고른다(법령·제도·정책의 변화, 수사·기소·재판·징계의 진전, 군 사건·사고와 "
+                "안보 상황의 실질적 변화, 주요 인사). 그 밖의 주제는 새 주제여도 고르지 않는다.\n")
+
+
+def _prompt(sections: dict[str, list[dict]], pool: list[dict], recent_titles: list[str], curated: bool = False) -> str:
     selected = [a["title"] for arts in sections.values() for a in arts]
     rows = [{"id": i, "title": a["title"], "source": a["source"]} for i, a in enumerate(pool)]
     return (
@@ -61,6 +67,7 @@ def _prompt(sections: dict[str, list[dict]], pool: list[dict], recent_titles: li
         "- recently_sent(최근 발송분)와 같은 사건은 새 진전이 없으면 고르지 않는다.\n"
         "- 고르지 않는 것: 부대 봉사·기부·위문 행사, 부고·동정·채용, 포토·영상 모음, 주가·시황, 지자체 홍보, 연말 결산, "
         "사설, 단어만 겹치고 군·특검과 무관한 기사, 한국과 직접 관련 없는 해외 분쟁·외국 군 소식.\n"
+        + (CURATED_LINE if curated else "") +
         "- 해당하는 주제가 없으면 빈 배열을 낸다. 중요한 순으로 나열하고 section은 다음 중 하나로 정한다: "
         f"{json.dumps(AUDIT_SECTIONS, ensure_ascii=False)}\n\n"
         f"selected:\n{json.dumps(selected, ensure_ascii=False)}\n\n"
@@ -116,7 +123,8 @@ def find_uncovered(
         log.info("Gemini API 키 없음 — 국방·특검 주제 누락 점검 건너뜀")
         return []
     found, used = [], set()
-    for row in _ask(_prompt(sections, pool, recent_titles or []), config):
+    curated = curation_options(config)["enabled"]
+    for row in _ask(_prompt(sections, pool, recent_titles or [], curated), config):
         i, key = row.get("id"), row.get("section")
         if not isinstance(i, int) or not 0 <= i < len(pool) or i in used or key not in AUDIT_SECTIONS:
             continue

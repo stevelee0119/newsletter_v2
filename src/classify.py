@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 import anthropic
 
+from .curation import curation_options
 from .dedupe import _content_excerpt, _published_hint
 
 KST = timezone(timedelta(hours=9))
@@ -157,19 +158,49 @@ def _payload(candidates: list[dict]) -> list[dict]:
     ]
 
 
-def _limits_rule(limits: dict) -> str:
-    """규칙 8 문구. 상한이 없으면(2026-12-19 사용자 지시) 기준에 맞는 기사를 모두 싣게 한다."""
+_SAME_EVENT_CHECK = ("규칙 2(같은 사건은 1건만)는 섹션을 가리지 않고 엄격히 적용한다 — 출력 전에 전체 선정 기사를 다시 훑어 "
+                     "섹션을 달리해 같은 사건이 두 번 실리지 않았는지 확인하라.")
+
+
+def _curated_rule(capped: dict, total: int) -> str:
+    """기사 엄선(config curation)을 켰을 때의 규칙 8 — 통과한 기사를 모두 싣는 대신 주요·관심 뉴스만 고르게 한다."""
+    parts = [
+        "엄선한다. 섹션 정의와 위 규칙을 통과한 기사 가운데 '주요 뉴스'와 '관심 뉴스'만 싣는다. 주요 뉴스는 군 법무·법조 "
+        "독자가 오늘 업무상 알아야 하는 기사다 — 법령·제도·정책의 변화, 수사·기소·재판·징계의 진전, 군·안보 상황의 실질적 "
+        "변화, 주요 인사. 관심 뉴스는 독자층이 주목할 만한 기사다 — 법조·군 안팎의 관심이 큰 사건의 새 진전, 독자의 직무에 "
+        "닿는 쟁점을 짚은 단독·분석·해설. 어느 쪽도 아닌 기사(일반 사건·사고, 단순 동정·발언·행사, 독자의 직무와 관련이 낮은 "
+        "해외 소식·일반 행정 소식)는 규칙을 통과했더라도 싣지 않는다.",
+        "같은 쟁점을 둘러싼 여러 기사(예: 한 탄핵안을 둘러싼 각계 반응, 한 전쟁의 날짜별 전황)는 사건이 서로 달라도 핵심 진전 "
+        "1~2건만 남긴다.",
+        "이 규칙은 규칙 12보다 우선한다 — 새 주제라도 주요 뉴스·관심 뉴스가 아니면 싣지 않는다(다만 보도 매체 수가 적다는 "
+        "이유만으로 빼지는 않는다).",
+    ]
+    if total:
+        parts.append(f"모든 섹션을 합친 기사 수는 {total}건을 넘기지 않는다(규칙 11의 전문 블로그 글 포함). 넘으면 섹션을 "
+                     "가리지 않고 중요도가 가장 낮은 기사부터 뺀다.")
+    parts.append("수를 채우려고 약한 기사를 넣지 마라 — 기사가 적은 날은 적게 싣고, 해당하는 기사가 없는 섹션은 비운다.")
+    if capped:
+        parts.append("섹션별 최대 기사 수: " + json.dumps(capped, ensure_ascii=False) + ".")
+    parts.append(_SAME_EVENT_CHECK)
+    return " ".join(parts)
+
+
+def _limits_rule(limits: dict, curation: dict | None = None) -> str:
+    """규칙 8 문구. 상한이 없으면(2026-12-19 사용자 지시) 기준에 맞는 기사를 모두 싣게 한다.
+
+    curation(curation_options의 반환값)이 켜져 있으면 엄선 문구를 쓴다. 없거나 꺼져 있으면 이전 문구 그대로다.
+    """
     capped = {k: v for k, v in (limits or {}).items() if v}
+    if curation and curation.get("enabled"):
+        return _curated_rule(capped, int(curation.get("total_limit") or 0))
     if capped:
         return "섹션별 최대 기사 수: " + json.dumps(capped, ensure_ascii=False)
     return ("섹션별 기사 수 상한은 없다. 섹션 정의와 위 규칙(독자 관련성·중복·과거 기사)을 통과한 기사는 "
-            "수와 관계없이 모두 싣고, 통과하지 못한 기사는 섹션이 비더라도 싣지 않는다. 상한이 없어도 규칙 2(같은 사건은 "
-            "1건만)는 섹션을 가리지 않고 엄격히 적용한다 — 출력 전에 전체 선정 기사를 다시 훑어 섹션을 달리해 같은 사건이 "
-            "두 번 실리지 않았는지 확인하라.")
+            "수와 관계없이 모두 싣고, 통과하지 못한 기사는 섹션이 비더라도 싣지 않는다. 상한이 없어도 " + _SAME_EVENT_CHECK)
 
 
-def _system(limits: dict) -> str:
-    return SYSTEM_PROMPT.format(section_desc=SECTION_DESC, limits=_limits_rule(limits))
+def _system(limits: dict, curation: dict | None = None) -> str:
+    return SYSTEM_PROMPT.format(section_desc=SECTION_DESC, limits=_limits_rule(limits, curation))
 
 
 def classify(
@@ -251,12 +282,13 @@ class _GeminiResponseError(RuntimeError):
     """Gemini 분류 응답이 비었거나 필드가 빠졌을 때."""
 
 
-def _gemini_call(client, model: str, level: str, candidates: list[dict], limits: dict, recent_titles=None):
+def _gemini_call(client, model: str, level: str, candidates: list[dict], limits: dict, recent_titles=None,
+                 curation: dict | None = None):
     response = client.models.generate_content(
         model=model,
         contents=_articles_message(candidates, recent_titles),
         config={
-            "system_instruction": _system(limits),
+            "system_instruction": _system(limits, curation),
             "response_mime_type": "application/json",
             "response_json_schema": _schema(),
             "thinking_config": {"thinking_level": level},
@@ -293,6 +325,7 @@ def _classify_gemini(
     from google import genai
 
     limits = config.get("section_limits") or {}
+    curation = curation_options(config)
     model = config.get("gemini_classify_model", "gemini-4-neon")
     level = str(config.get("gemini_classify_thinking_level") or "MEDIUM").upper()
     started = time.monotonic()
@@ -303,7 +336,7 @@ def _classify_gemini(
     delay = float(config.get("gemini_classify_retry_delay", 15))
     for attempt in range(1, attempts + 1):
         try:
-            response, result = _gemini_call(client, model, level, candidates, limits, recent_titles)
+            response, result = _gemini_call(client, model, level, candidates, limits, recent_titles, curation)
             break
         except Exception as e:
             # 같은 모델로만 다시 시도한다(다른 모델로 대체하지 않음). 영구 오류(인증·요청 형식)는 바로 낸다.
@@ -424,7 +457,7 @@ def _classify_claude(
     call_kwargs = {
         "model": config.get("model", "claude-haiku-4-5"),
         "max_tokens": int(config.get("classify_max_tokens") or 8000),
-        "system": _system(limits),
+        "system": _system(limits, curation_options(config)),
         "output_config": output_config,
         "messages": [
             {
