@@ -26,3 +26,4 @@
 - secrets: `GEMINI_API_KEY`는 필수입니다(없으면 수집을 시작하기 전에 오류로 끝납니다). `TELEGRAM_BOT_TOKEN`·`TELEGRAM_CHAT_ID`(텔레그램 발송), `NAVER_CLIENT_ID`·`NAVER_CLIENT_SECRET`(네이버 검색), `ANTHROPIC_API_KEY`(분류를 Claude로 돌릴 때)는 선택이며, 없으면 그 단계만 건너뜁니다.
 - inputs: `force`(기본 `true`)는 수동 실행일 때 당일분이 있어도 다시 생성합니다. 예약 실행에는 적용되지 않습니다. `resend`(기본 `false`)는 수동 실행에서 `force=false`와 함께 켜면 당일 발송본을 텔레그램으로 다시 보냅니다.
 - 프로그램을 직접 내려받아 돌리는 경우: 환경변수 `NEWSLETTER_DATA_DIR`로 설정·발송본·산출물 위치를 지정할 수 있습니다. 지정하지 않으면 이전과 같이 프로그램 폴더를 씁니다.
+- **확인 범위**: 다른 저장소에서 불러 실행하는 경로는 호출, 프로그램 내려받기, 필수 키 확인까지 실제로 돌려 확인했습니다. 그 뒤 단계(생성, 발송본 커밋, 텔레그램 발송)는 이 릴리스 전에 다른 저장소에서 끝까지 돌려 보지 못했습니다. 처음 실행에서 문제가 생기면 [이슈](https://github.com/stevelee0119/newsletter_v2/issues)로 알려 주세요.
