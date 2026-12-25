@@ -1,0 +1,86 @@
+name: release
+
+# 버전 릴리스. 수동 실행만 — 병합이나 푸시로는 돌지 않는다.
+# 태그(vX.Y.Z)와 GitHub Release를 만들고, 정식 릴리스면 이동 태그(v1)를 옮긴다.
+# 공개 태그·공개 릴리스를 만들므로 시험판(-rc.N)을 포함해 사용자가 지시했을 때만 실행한다(CLAUDE.md).
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "예: 1.0.0 (시험판은 1.0.0-rc.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 기본 브랜치에서만 릴리스
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error::릴리스는 기본 브랜치($DEFAULT_BRANCH)에서만 실행합니다 (현재: $GITHUB_REF)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # 태그 포함
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt "pytest>=8,<10"
+
+      - name: Unit tests
+        run: python -m pytest tests
+
+      # 버전 형식과 CHANGELOG 항목을 확인하고, 그 항목을 릴리스 본문(notes.md)으로 쓴다
+      - name: 버전·CHANGELOG 확인
+        id: info
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python scripts/release_info.py "$VERSION" CHANGELOG.md "$RUNNER_TEMP/notes.md" >> "$GITHUB_OUTPUT"
+
+      - name: 같은 태그가 있으면 중단
+        env:
+          TAG: ${{ steps.info.outputs.tag }}
+        run: |
+          git fetch --tags --force origin
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "::error::이미 있는 태그입니다: $TAG (덮어쓰지 않습니다)"
+            exit 1
+          fi
+
+      - name: 태그와 GitHub Release 생성
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.info.outputs.tag }}
+          PRERELEASE: ${{ steps.info.outputs.prerelease }}
+        run: |
+          flags=()
+          if [ "$PRERELEASE" = "true" ]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --target "$GITHUB_SHA" "${flags[@]}"
+
+      # 시험판은 이동 태그를 옮기지 않는다 — @v1로 부르는 사람에게 시험판이 나가지 않게 한다
+      - name: 이동 태그 옮기기
+        if: steps.info.outputs.prerelease == 'false'
+        env:
+          MAJOR_TAG: ${{ steps.info.outputs.major_tag }}
+        run: |
+          git tag -f "$MAJOR_TAG" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$MAJOR_TAG"
