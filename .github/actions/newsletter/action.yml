@@ -1,0 +1,121 @@
+name: newsletter
+description: "뉴스레터 생성·커밋·발송 단계. run.yml이 쓰는 내부 구성이며 입력은 v1 약속 범위가 아니다(PRD §4)."
+
+# newsletter.yml(운영자의 매일 발송)과 같은 결과를 내야 한다 — 한쪽 실행 단계를 바꾸면 다른 쪽도 함께 바꿀 것(CLAUDE.md).
+# newsletter.yml과 다른 점: 커밋 메시지 날짜가 KST 기준이고, 푸시 대상이 main 고정이 아니라 실행 중인 브랜치다.
+
+inputs:
+  program-path:
+    description: "프로그램을 내려받은 폴더(작업 폴더 기준 상대 경로)"
+    required: true
+  data-path:
+    description: "설정·발송본을 두는 폴더(작업 폴더 기준 상대 경로)"
+    required: true
+  mode:
+    description: "run = 생성·커밋·발송 / check = 위치만 출력(키·커밋·발송 없음, PR 점검용)"
+    default: run
+  force:
+    description: "당일분이 이미 있어도 다시 생성"
+    default: "false"
+  resend:
+    description: "당일 발송본을 텔레그램으로 재발송"
+    default: "false"
+  gemini-api-key:
+    description: "Gemini API 키"
+    default: ""
+  telegram-bot-token:
+    description: "텔레그램 봇 토큰(없으면 발송 건너뜀)"
+    default: ""
+  telegram-chat-id:
+    description: "텔레그램 채팅 ID(없으면 발송 건너뜀)"
+    default: ""
+  naver-client-id:
+    description: "네이버 검색 API Client ID(없으면 네이버 검색 건너뜀)"
+    default: ""
+  naver-client-secret:
+    description: "네이버 검색 API Client Secret(없으면 네이버 검색 건너뜀)"
+    default: ""
+  anthropic-api-key:
+    description: "Anthropic API 키(classify_provider: anthropic일 때만 사용)"
+    default: ""
+
+outputs:
+  paths:
+    description: "check 모드에서 `python -m src.main paths`가 낸 JSON 한 줄"
+    value: ${{ steps.paths.outputs.json }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v7
+      with:
+        python-version: "3.12"
+        cache: pip
+        cache-dependency-path: ${{ inputs.program-path }}/requirements.txt
+
+    - name: Install dependencies
+      shell: bash
+      env:
+        PROGRAM_PATH: ${{ inputs.program-path }}
+      run: pip install -r "$PROGRAM_PATH/requirements.txt"
+
+    - name: Show paths (check)
+      id: paths
+      if: inputs.mode == 'check'
+      shell: bash
+      working-directory: ${{ inputs.program-path }}
+      env:
+        NEWSLETTER_DATA_DIR: ${{ github.workspace }}/${{ inputs.data-path }}
+      run: |
+        json="$(python -m src.main paths)"
+        echo "$json"
+        echo "json=$json" >> "$GITHUB_OUTPUT"
+
+    - name: Generate newsletter
+      if: inputs.mode == 'run'
+      shell: bash
+      working-directory: ${{ inputs.program-path }}
+      env:
+        NEWSLETTER_DATA_DIR: ${{ github.workspace }}/${{ inputs.data-path }}
+        GEMINI_API_KEY: ${{ inputs.gemini-api-key }}
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        NAVER_CLIENT_ID: ${{ inputs.naver-client-id }}
+        NAVER_CLIENT_SECRET: ${{ inputs.naver-client-secret }}
+        FORCE_GENERATE: ${{ inputs.force }}
+      run: python -m src.main generate
+
+    # 기사별 도달 단계(수록·상한 초과·중복 제외 등) — 누락 원인을 찾는 용도
+    - name: Upload selection trace
+      if: always() && inputs.mode == 'run'
+      uses: actions/upload-artifact@v7
+      with:
+        name: selection-trace
+        path: ${{ inputs.data-path }}/out/trace.json
+        if-no-files-found: ignore
+        retention-days: 14
+
+    # 부르는 쪽 저장소에는 newsletters/만 커밋한다(프로그램 코드·out/은 커밋하지 않는다)
+    - name: Commit newsletter archive
+      if: inputs.mode == 'run'
+      shell: bash
+      working-directory: ${{ inputs.data-path }}
+      run: |
+        if [ -f out/newsletter.txt ]; then
+          git config user.name "newsletter-bot"
+          git config user.email "actions@github.com"
+          git add newsletters/
+          git commit -m "newsletter: $(TZ=Asia/Seoul date +%Y-%m-%d) [skip ci]" || true
+          git pull --rebase origin "$GITHUB_REF_NAME" || true
+          git push origin "HEAD:$GITHUB_REF_NAME"
+        fi
+
+    - name: Send
+      if: inputs.mode == 'run'
+      shell: bash
+      working-directory: ${{ inputs.program-path }}
+      env:
+        NEWSLETTER_DATA_DIR: ${{ github.workspace }}/${{ inputs.data-path }}
+        TELEGRAM_BOT_TOKEN: ${{ inputs.telegram-bot-token }}
+        TELEGRAM_CHAT_ID: ${{ inputs.telegram-chat-id }}
+        RESEND_ARCHIVE: ${{ inputs.resend }}
+      run: python -m src.main send

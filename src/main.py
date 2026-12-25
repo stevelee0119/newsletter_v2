@@ -5,6 +5,10 @@
     python -m src.main send       # 생성된 산출물을 즉시 발송
     python -m src.main run        # generate + send (로컬 테스트용)
     python -m src.main frontpage  # 조간 1면 톱만 수집해 출력 (발송·파일 생성 없음, 시험용)
+    python -m src.main paths      # 설정·발송본·산출물 위치를 JSON 한 줄로 출력 (파일 생성 없음)
+
+환경변수 NEWSLETTER_DATA_DIR을 지정하면 newsletters/·out/을 그 폴더에 두고, 그 폴더의 config.yaml(선택)에
+적힌 최상위 키만 기본 설정 위에 덮어쓴다(src/settings.py). 지정하지 않으면 이 저장소 폴더를 쓴다.
 
 generate 산출물:
     newsletters/YYYY-MM-DD.md  — 저장소 커밋 대상(아카이브)
@@ -23,9 +27,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import yaml
-
-from .classify import classify
+from .classify import classify, missing_classify_key
 from .coverage import audit_pool, fill_from_fallback_media, find_uncovered
 from .collect import collect_all, filter_previously_sent, filter_resolved_freshness, resolve_links
 from .dedupe import dedupe, final_duplicate_check, gemini_content_dedupe
@@ -35,19 +37,21 @@ from .expert_feeds import fetch_expert_posts, one_per_feed
 from .format_newsletter import format_newsletter, frontpage_lines
 from .frontpage import fetch_frontpages
 from .schedules import fetch_schedules
+from .settings import load_config, read_override, resolve_paths
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("main")
 
 KST = timezone(timedelta(hours=9))
 ROOT = Path(__file__).resolve().parent.parent
-OUT_DIR = ROOT / "out"
-ARCHIVE_DIR = ROOT / "newsletters"
+# 설정·발송본·산출물 위치 — NEWSLETTER_DATA_DIR을 지정하지 않으면 이 저장소 폴더(이전과 동일)
+PATHS = resolve_paths(ROOT)
+OUT_DIR = PATHS.out_dir
+ARCHIVE_DIR = PATHS.archive_dir
 
 
 def _load_config() -> dict:
-    with open(ROOT / "config.yaml", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+    return load_config(PATHS)
 
 
 def _archive_path(now: datetime) -> Path:
@@ -109,6 +113,9 @@ def generate(force: bool = False) -> bool:
     """뉴스레터 생성. 이미 당일분이 있고 force=False이면 스킵."""
     now = datetime.now(KST)
     archive = _archive_path(now)
+    if PATHS.data_dir != PATHS.root:
+        log.info("데이터 폴더: %s (설정 덮어쓰기: %s)", PATHS.data_dir,
+                 ", ".join(sorted(map(str, read_override(PATHS)))) or "없음")
     # 환경변수 FORCE_GENERATE=true이거나 매개변수 force=True이면 강제 재생성 허용
     is_forced = force or os.environ.get("FORCE_GENERATE", "").lower() in ("1", "true", "yes")
     if archive.exists() and not is_forced:
@@ -118,6 +125,13 @@ def generate(force: bool = False) -> bool:
         log.info("당일 뉴스레터가 이미 존재하지만 강제 옵션으로 재생성합니다 (%s)", archive.name)
 
     config = _load_config()
+    # 분류에 꼭 필요한 키가 없으면 수 분 걸리는 수집을 시작하기 전에 멈춘다(어차피 분류에서 실패한다)
+    missing = missing_classify_key(config)
+    if missing:
+        raise RuntimeError(
+            f"{missing}가 없습니다 — 수집을 시작하지 않고 중단합니다. 저장소 Settings → Secrets and variables → "
+            "Actions에 이 이름으로 등록했는지, 불러 쓰는 경우 실행 파일의 secrets:에서 넘겼는지 확인하세요"
+        )
 
     articles = collect_all(config)
     if not articles:
@@ -275,6 +289,15 @@ def main() -> None:
     elif cmd == "frontpage":
         fp = fetch_frontpages(_load_config(), datetime.now(KST))
         print("\n".join(frontpage_lines(fp)) or "(frontpage 비활성화)")
+    elif cmd == "paths":
+        print(json.dumps({
+            "data_dir": str(PATHS.data_dir),
+            "default_config": str(PATHS.default_config),
+            "override_config": str(PATHS.override_config) if PATHS.override_config else None,
+            "override_keys": sorted(map(str, read_override(PATHS))),
+            "archive_dir": str(PATHS.archive_dir),
+            "out_dir": str(PATHS.out_dir),
+        }, ensure_ascii=False))
     elif cmd == "run":
         if generate(force=force):
             send()

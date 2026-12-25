@@ -3,6 +3,58 @@
 이 문서의 설정을 마치면 매일 06:20 KST에 실행을 시작해 생성 완료 즉시 텔레그램으로 뉴스레터가 자동 발송됩니다.
 설정 후에는 **PC를 켜둘 필요가 없습니다** (GitHub Actions가 클라우드에서 실행).
 
+경로는 두 가지입니다.
+
+- **A. 내 저장소에서 불러 쓰기 (권장)** — 자기 저장소에 실행 파일 하나만 두고, 이 프로그램을 버전을 지정해 불러 돌립니다. 프로그램 코드는 복사하지 않습니다.
+- **B. 이 저장소를 직접 운영하기** — 이 저장소(또는 그 복제본)의 코드와 워크플로를 직접 관리합니다. 아래 §0~§7이 이 경우의 절차입니다.
+
+**키 발급 절(§1~§3-1)은 A·B 공통입니다.** 어느 경로든 Secrets는 워크플로가 도는 **자기 저장소**에 등록합니다.
+
+---
+
+## A. 내 저장소에서 불러 쓰기 (권장)
+
+> `@v1`과 시작용 저장소는 첫 릴리스(v1.0.0)부터 쓸 수 있습니다. 릴리스 여부는 [릴리스 목록](https://github.com/stevelee0119/newsletter_v2/releases)에서 확인합니다.
+
+**준비물**: GitHub 계정, Gemini API 키(필수, 유료 결제 설정 — §1), 텔레그램 봇(받아 보려면 — §2). 네이버 검색 API 키(§3-1)는 선택입니다.
+
+1. **저장소 만들기** — [시작용 저장소](https://github.com/stevelee0119/newsletter_v2-starter)에서 **Use this template → Create a new repository**. 공개 저장소면 Actions가 무료이고, 비공개 저장소는 무료 분량(월 2,000분) 한도가 있습니다. 시작용 저장소를 쓰지 않으려면 빈 저장소에 `.github/workflows/newsletter.yml` 하나를 직접 넣습니다(내용은 [README](README.md#내-저장소에서-돌리기-버전-호출)).
+2. **Secrets 등록** — 만든 저장소 → Settings → Secrets and variables → Actions → **New repository secret**. 이름은 아래와 같아야 합니다.
+
+   | Secret | 필수 | 없으면 |
+   |---|---|---|
+   | `GEMINI_API_KEY` | ✅ | 수집을 시작하기 전에 오류로 끝납니다 |
+   | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | 선택 | 발송을 건너뜁니다(발송본은 `newsletters/`에 쌓임) |
+   | `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET` | 선택 | 네이버 검색을 건너뜁니다 |
+
+   분류를 Claude로 돌리려면(`classify_provider: anthropic`) `ANTHROPIC_API_KEY`를 등록하고, 실행 파일의 `secrets:`에 `ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}` 한 줄을 더합니다.
+3. **수동 실행으로 확인** — Actions 탭 → `daily-newsletter` → **Run workflow**. 로그에 `데이터 폴더: …` 줄과 `분류 완료 (Gemini …)`가 보이고, 저장소에 `newsletters/YYYY-MM-DD.md` 커밋이 생기면 정상입니다. 텔레그램을 등록했다면 수신도 확인합니다. 이후 매일 06:20 KST에 자동으로 돕니다(수동 실행은 당일분이 있어도 다시 생성합니다).
+
+**설정 바꾸기**: 저장소 최상위에 `config.yaml`을 만들고 바꿀 **최상위 키만** 적습니다. 적지 않은 키는 [기본 설정](config.yaml)을 따릅니다. 최상위 키 단위로 통째로 바뀌므로 `keywords`·`media_rank`처럼 안에 항목이 여럿인 키는 쓰려는 내용 전체를 적어야 합니다. 키 이름을 잘못 적으면 실행 로그에 `프로그램이 모르는 설정 키` 경고가 남습니다. 각 키의 뜻은 §6과 [README 설정표](README.md#설정-변경)에 있습니다.
+
+**버전 고정**: 실행 파일의 `uses: …/run.yml@v1`에서 `@v1`은 최신 v1.x를 따라갑니다. `@v1.0.0`이나 커밋 SHA로 바꾸면 이 저장소의 코드는 그 버전으로 고정됩니다. 고정되는 것은 이 저장소의 코드입니다. 파이썬 의존성(`requirements.txt`의 버전 범위 안에서 실행할 때마다 새로 설치)과 GitHub 공식 액션(`actions/checkout` 등)은 실행 시점의 버전을 받으므로 고정 대상이 아닙니다. 버전별 변경과 v1 동안 바뀌지 않는 범위는 [CHANGELOG.md](CHANGELOG.md)에 있습니다.
+
+**알아 둘 점**
+
+- 비용은 각자 부담입니다. Gemini 비용은 [README 비용 절](README.md#비용)을 보세요(가장 최근 추정: 실행당 약 $1.3 안팎, 이후 후보 확대로 더 늘 수 있음).
+- 등록한 키는 매 실행마다 이 저장소(`stevelee0119/newsletter_v2`)에서 내려받은 프로그램에 전달됩니다. 운영자를 신뢰하는 구조입니다. 버전을 고정하면 이 저장소의 코드가 바뀌어도 따라가지 않지만, 키는 그때 설치되는 파이썬 의존성도 볼 수 있다는 점은 그대로입니다.
+- 운영자가 새 선택 연동을 추가하면, 그것을 쓰려는 경우 실행 파일의 `secrets:`에 한 줄을 더해야 합니다(더하지 않으면 그 단계만 건너뜁니다).
+
+**문제 해결 (불러 쓰기)**
+
+- **`GEMINI_API_KEY가 없습니다 — 수집을 시작하지 않고 중단합니다`**: Secret을 등록하지 않았거나 이름이 다르거나, 실행 파일의 `secrets:`에서 넘기지 않은 경우입니다.
+- **권한 오류로 실행이 시작되지 않거나 발송본 푸시가 거부됨**: 실행 파일에 `permissions: contents: write`가 있는지 확인합니다. 불려 간 워크플로는 부르는 쪽이 준 권한을 넘을 수 없습니다.
+- **발송본 커밋이 거부됨**: 기본 브랜치에 PR 필수 같은 보호 규칙이 있으면 워크플로가 직접 푸시하지 못합니다. 이 저장소에는 그런 규칙을 두지 않거나 워크플로를 예외로 둡니다.
+- **`run.yml@v1`을 찾지 못한다는 오류**: 첫 릴리스 전이거나 버전 표기가 틀린 경우입니다. [릴리스 목록](https://github.com/stevelee0119/newsletter_v2/releases)의 태그를 확인합니다.
+- **`config.yaml: YAML 형식 오류`** 또는 **`최상위가 '키: 값' 형식이어야 합니다`**: 자기 저장소 `config.yaml`의 문법이 틀린 경우입니다. 오류 줄에 적힌 위치를 고칩니다.
+- 그 밖의 키·할당량 문제는 §1~§3-1의 안내가 그대로 적용됩니다.
+
+---
+
+## B. 이 저장소를 직접 운영하기
+
+아래 §0~§7은 이 저장소(또는 그 복제본)를 직접 운영하는 경우의 절차입니다. 이 중 **§1~§3-1(키 발급)은 A에서도 그대로 씁니다.**
+
 ## 0. 준비물
 
 - 이 GitHub 저장소 (가능하면 **Public** 권장 — Actions 무료 무제한. Private이면 무료 2,000분/월 한도)
@@ -13,9 +65,9 @@
 
 ## 1. Gemini API 키 (필수)
 
-2단계 콘텐츠 필터(`gemini-4-hydrogen`)와 3단계 분류(`gemini-4-neon`)가 모두 이 키를 씁니다. 미설정이면 2단계는 건너뛰지만 3단계 분류가 실패해 **워크플로가 실패로 끝나고 발송되지 않습니다**(Claude 대체 경로 없음, `classify_fallback: false`).
+2단계 콘텐츠 필터(`gemini-4-hydrogen`)와 3단계 분류(`gemini-4-neon`)가 모두 이 키를 씁니다. 미설정이면 수집을 시작하기 전에 `GEMINI_API_KEY가 없습니다`로 멈춰 **워크플로가 실패로 끝나고 발송되지 않습니다**(Claude 대체 경로 없음, `classify_fallback: false`).
 
-> 유료 결제(자동 충전)를 켜 두세요. 실행당 약 $0.50이 듭니다. 크레딧이 떨어지면 HTTP 402로 실패합니다.
+> 유료 결제(자동 충전)를 켜 두세요. 실행당 비용은 [README 비용 절](README.md#비용)을 보세요(2026-12-12 실측 약 $0.50, 이후 후보 확대로 가장 최근 추정은 약 $1.3 안팎). 크레딧이 떨어지면 HTTP 402로 실패합니다.
 
 1. https://aistudio.google.com/apikey 접속 → Google 계정으로 로그인
 2. **"Create API key"** → **"Create API key in new project"** 선택(기존 프로젝트를 선택하면 무료 할당량이 `0`으로 나올 수 있습니다)
@@ -121,3 +173,6 @@ export TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=...        # 선택 (없으면 �
 export NAVER_CLIENT_ID=... NAVER_CLIENT_SECRET=...         # 선택 (없으면 네이버 검색 건너뜀)
 python -m src.main run
 ```
+
+- 발송본·산출물을 다른 폴더에 두려면 `export NEWSLETTER_DATA_DIR=/경로/내-데이터`를 더합니다(폴더는 미리 만들어야 함). 그 폴더의 `config.yaml`에 적은 최상위 키만 기본 설정 위에 덮어씁니다. `python -m src.main paths`로 지금 쓰는 위치와 덮어쓴 키를 확인할 수 있습니다(파일 생성·발송 없음).
+- 시험: `pip install "pytest>=8,<10"` 뒤 `python -m pytest tests`. 코드·시험·워크플로를 바꾼 PR에서는 같은 시험과 배치 점검이 `selftest` 워크플로로 자동 실행됩니다(키를 쓰지 않음, 문서만 바꾼 PR에서는 돌지 않음).

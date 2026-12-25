@@ -1,0 +1,77 @@
+"""main.py의 위치 해석 — 지정 안 하면 지금과 같고, 지정하면 데이터 폴더를 쓴다."""
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+# 시험 환경에 남아 있으면 결과를 바꾸는 변수 — 하위 프로세스에 넘기지 않는다
+DROP = {"NEWSLETTER_DATA_DIR", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "RESEND_ARCHIVE", "FORCE_GENERATE"}
+
+
+def run_main(cmd: str, extra: dict) -> subprocess.CompletedProcess:
+    env = {k: v for k, v in os.environ.items() if k not in DROP} | extra
+    return subprocess.run([sys.executable, "-m", "src.main", cmd], cwd=ROOT, env=env, capture_output=True, text=True)
+
+
+def run_paths(extra: dict) -> dict:
+    env = {k: v for k, v in os.environ.items() if k != "NEWSLETTER_DATA_DIR"} | extra
+    done = subprocess.run([sys.executable, "-m", "src.main", "paths"], cwd=ROOT, env=env,
+                          capture_output=True, text=True, check=True)
+    return json.loads(done.stdout)
+
+
+def test_default_paths_are_the_program_folder():
+    assert run_paths({}) == {
+        "data_dir": str(ROOT), "default_config": str(ROOT / "config.yaml"), "override_config": None,
+        "override_keys": [], "archive_dir": str(ROOT / "newsletters"), "out_dir": str(ROOT / "out"),
+    }
+
+
+def test_data_dir_env_moves_paths_and_creates_nothing(tmp_path):
+    data = tmp_path.resolve()
+    (data / "config.yaml").write_text("lookback_hours: 12\n", encoding="utf-8")
+    got = run_paths({"NEWSLETTER_DATA_DIR": str(data)})
+    assert got["archive_dir"] == str(data / "newsletters") and got["out_dir"] == str(data / "out")
+    assert got["override_config"] == str(data / "config.yaml") and got["override_keys"] == ["lookback_hours"]
+    assert sorted(p.name for p in data.iterdir()) == ["config.yaml"]
+
+
+def test_send_reads_the_newsletter_from_the_data_folder(tmp_path):
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "newsletter.txt").write_text("본문", encoding="utf-8")
+    done = run_main("send", {"NEWSLETTER_DATA_DIR": str(tmp_path)})
+    assert done.returncode == 0, done.stderr
+    assert "텔레그램 설정 없음" in done.stderr  # 파일을 찾았고, 키가 없어 발송만 건너뜀
+
+
+def test_send_with_nothing_to_send_skips_and_creates_nothing(tmp_path):
+    done = run_main("send", {"NEWSLETTER_DATA_DIR": str(tmp_path)})
+    assert done.returncode == 0, done.stderr
+    assert "발송할 산출물이 없습니다" in done.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_resend_reads_todays_archive_from_the_data_folder(tmp_path):
+    now = datetime.now(timezone(timedelta(hours=9)))
+    (tmp_path / "newsletters").mkdir()
+    for day in (now, now + timedelta(days=1)):  # 자정 직전에 시험이 돌아도 당일분이 있게 한다
+        (tmp_path / "newsletters" / f"{day:%Y-%m-%d}.md").write_text("본문", encoding="utf-8")
+    done = run_main("send", {"NEWSLETTER_DATA_DIR": str(tmp_path), "RESEND_ARCHIVE": "true"})
+    assert done.returncode == 0, done.stderr
+    assert "재발송합니다" in done.stderr and "텔레그램 설정 없음" in done.stderr
+
+
+def test_missing_archive_folder_means_no_history(tmp_path, monkeypatch):
+    """처음 돌리는 저장소에는 newsletters/가 없다 — 이력이 없는 것으로 보고 넘어간다."""
+    from src import main as M
+    from src.collect import filter_previously_sent
+
+    missing = tmp_path / "newsletters"
+    monkeypatch.setattr(M, "ARCHIVE_DIR", missing)
+    assert M._recent_titles("2026-12-25.md", 2) == []
+    articles = [{"title": "가", "link": "https://x.kr/1", "source": "연합뉴스"}]
+    assert filter_previously_sent(articles, missing, "2026-12-25.md", 7) == articles
+    assert not missing.exists()
