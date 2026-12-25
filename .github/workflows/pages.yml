@@ -1,0 +1,59 @@
+name: pages
+
+# 발송된 newsletters/*.md 아카이브를 정적 웹페이지와 RSS 피드로 빌드해 GitHub Pages에 배포한다.
+# daily-newsletter는 GITHUB_TOKEN + [skip ci]로 커밋하므로 push 외에 workflow_run으로도 실행한다.
+on:
+  workflow_run:
+    workflows: ["daily-newsletter"]
+    types: [completed]
+  push:
+    branches: [main]
+    paths:
+      - "newsletters/**"
+      - "scripts/build_site.py"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Configure Pages
+        id: pages
+        uses: actions/configure-pages@v6
+
+      - name: Build static archive & RSS
+        env:
+          SITE_URL: ${{ steps.pages.outputs.base_url }}
+        run: python scripts/build_site.py --out-dir out/site
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: out/site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

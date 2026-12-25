@@ -138,6 +138,7 @@
 - 산출물 2종:
   - `newsletters/YYYY-MM-DD.md` — 저장소에 커밋되는 전문 아카이브
   - `out/newsletter.txt` — 텔레그램 발송용 전문(아카이브와 같은 내용)
+- (2026-12-25) **정적 웹 아카이브·RSS 피드**(`scripts/build_site.py`, `.github/workflows/pages.yml`): 커밋된 `newsletters/*.md`를 표준 라이브러리만으로 읽어 최신호 첫 화면(`index.html`), 호별 고유 페이지(`issues/YYYY-MM-DD.html`), 제목·날짜 검색 색인(`search-index.json`), RSS 2.0 피드(`feed.xml`, 최신 30호), `sitemap.xml`을 `out/site/`에 빌드해 GitHub Pages(`https://stevelee0119.github.io/newsletter_v2/`)에 배포한다. `daily-newsletter`는 `GITHUB_TOKEN` + `[skip ci]`로 커밋하므로 `push` 외에 `workflow_run`(`daily-newsletter` 성공 완료 시)으로도 자동 배포하며, 운영 파이프라인·`run.yml`·텔레그램 발송 본문에는 영향을 주지 않는다
 
 ### 3.5.1 조간 1면 톱 (`src/frontpage.py`, 2026-12-14 추가)
 - 목적: 10개 조간의 오늘자 1면 톱 제목을 뉴스레터 말미(일정 다음, 보통 7️⃣) 섹션에 싣는다(아침 브리핑은 커밋된 뉴스레터 파일을 읽어 사용)

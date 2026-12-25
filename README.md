@@ -10,12 +10,12 @@
 |---|---|
 | **무엇을** | 국방·군 법무·법조 뉴스를 매일 모아 중복·과거 기사를 걸러내고, 섹션별로 정리한 브리핑 한 통을 만듭니다 |
 | **어떻게** | Google News RSS 171개 키워드 수집 → 3단계 중복·과거 기사 필터링 → 섹션 분류·중요도 정렬 → 신선도 검증 |
-| **어디로** | 텔레그램으로 발송하고, 저장소 [`newsletters/`](newsletters/)에 매일 아카이브합니다 |
+| **어디로** | 텔레그램으로 발송하고, 저장소 [`newsletters/`](newsletters/)와 **[웹 아카이브](https://stevelee0119.github.io/newsletter_v2/)**([RSS](https://stevelee0119.github.io/newsletter_v2/feed.xml))에 매일 공개합니다 |
 | **비용** | GitHub Actions에서 실행 — 서버·PC 불필요. AI 분류에 Gemini API 키가 필요하며 그 비용은 키를 등록한 사람이 부담([비용](#비용)) |
 
 ### 실제 발송본 예시
 
-최신 발송본: **[newsletters/](newsletters/)** 폴더에서 날짜별로 바로 읽을 수 있습니다.
+최신 발송본: **[웹 아카이브(키워드 검색·RSS 구독)](https://stevelee0119.github.io/newsletter_v2/)** 또는 **[newsletters/](newsletters/)** 폴더에서 날짜별로 바로 읽을 수 있습니다.
 
 ```
 🗞️ ['26. 12. 25.(금) 국방·법무 주요 뉴스 브리핑] 🗞️
@@ -106,9 +106,11 @@ newsletter_v2/
 │   ├── deliver.py                  # 텔레그램 발송 (분할·HTML 진하게 표시·재시도)
 │   └── main.py                     # 오케스트레이션 (generate / send / run / frontpage / paths)
 ├── scripts/
+│   ├── build_site.py               # 정적 웹 아카이브·키워드 검색 색인·RSS 피드 빌더 (pages.yml이 사용)
 │   ├── eval_models.py              # AI 모델 비교 실측 (발송·커밋 없음, out/eval/에 보고서)
 │   └── release_info.py             # 릴리스 버전 해석·CHANGELOG 본문 추출 (release.yml이 사용)
 ├── tests/                          # 시험 (python -m pytest tests)
+│   ├── test_build_site.py          # 정적 웹 아카이브·RSS 빌더
 │   ├── test_recall.py              # 기사 누락 재발 방지
 │   ├── test_settings.py            # 데이터 폴더·설정 덮어쓰기
 │   ├── test_main_paths.py          # paths·send 명령의 위치
@@ -120,6 +122,7 @@ newsletter_v2/
     ├── actions/newsletter/action.yml  # 생성·커밋·발송 단계 (run.yml이 쓰는 내부 구성)
     └── workflows/
         ├── newsletter.yml          # 이 저장소의 스케줄러 (06:20 KST 1회 실행, selection-trace 아티팩트 업로드)
+        ├── pages.yml               # GitHub Pages 정적 웹 아카이브·RSS 자동 배포
         ├── run.yml                 # 다른 저장소가 버전을 지정해 부르는 진입점 (@v1)
         ├── selftest.yml            # PR 점검 (단위 시험·배치 점검, 키 없음)
         ├── release.yml             # 버전 릴리스 (수동 실행만)
@@ -265,7 +268,7 @@ python -m src.main run
 - **[CLAUDE.md](CLAUDE.md)** — 저장소 작업 규칙 (문서 동기화·검증·릴리스 원칙 등)
 - **[CHANGELOG.md](CHANGELOG.md)** — 버전별 변경 기록과 v1 동안 바꾸지 않는 범위
 - **[config.yaml](config.yaml)** — 키워드·섹션·언론사 순위 설정
-- **[newsletters/](newsletters/)** — 발송된 뉴스레터 아카이브
+- **[웹 아카이브](https://stevelee0119.github.io/newsletter_v2/)** ([RSS 피드](https://stevelee0119.github.io/newsletter_v2/feed.xml)) · **[newsletters/](newsletters/)** — 발송된 뉴스레터 아카이브
 
 ## 라이선스
 
@@ -280,3 +283,4 @@ python -m src.main run
 - [ACASia_LAW](https://github.com/stevelee0119/ACASia_LAW) — AI가 지어낸 판례·법령 인용과 문서 내 모순을 검증하는 법률 서면 검증 도구
 - [Collecting_resources](https://github.com/stevelee0119/Collecting_resources) — 공공·학술 공개자료를 매일 수집·요약하는 리서치 자동화
 - [translatepdf_v2](https://github.com/stevelee0119/translatepdf_v2) — 영문 PDF를 한글(hwpx)·Word로 변환·번역하는 데스크톱 앱
+- [hangul_decoder](https://github.com/stevelee0119/hangul_decoder) — 본인 권한 한글(.hwp/.hwpx) 문서의 분실 열기암호 복구 도구
