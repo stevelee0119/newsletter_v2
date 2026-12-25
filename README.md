@@ -11,7 +11,7 @@
 | **무엇을** | 국방·군 법무·법조 뉴스를 매일 모아 중복·과거 기사를 걸러내고, 섹션별로 정리한 브리핑 한 통을 만듭니다 |
 | **어떻게** | Google News RSS 171개 키워드 수집 → 3단계 중복·과거 기사 필터링 → 섹션 분류·중요도 정렬 → 신선도 검증 |
 | **어디로** | 텔레그램으로 발송하고, 저장소 [`newsletters/`](newsletters/)에 매일 아카이브합니다 |
-| **비용** | GitHub Actions에서 실행 — 서버·PC 불필요. AI 분류는 선택(없어도 로컬 필터로 동작) |
+| **비용** | GitHub Actions에서 실행 — 서버·PC 불필요. AI 분류에 Gemini API 키가 필요하며 그 비용은 키를 등록한 사람이 부담([비용](#비용)) |
 
 ### 실제 발송본 예시
 
@@ -90,7 +90,9 @@ newsletter_v2/
 ├── config.yaml                    # 키워드·섹션 분량·언론사 순위 등 전체 설정
 ├── requirements.txt                # Python 의존성
 ├── PRD.md / SETUP.md / CLAUDE.md   # 제품 요구사항 / 최초 설정 가이드 / 작업 규칙
+├── CHANGELOG.md                    # 버전별 변경 기록 (불러 쓰는 사람 관점)
 ├── src/
+│   ├── settings.py                 # 데이터 폴더(NEWSLETTER_DATA_DIR) 해석, 설정 읽기·덮어쓰기
 │   ├── collect.py                  # Google News RSS 수집 (키워드별 병렬, 포화 분할 검색, 24시간 필터, 주요 매체 필터), 원문 링크·본문·발행시각·잘린 제목 복원
 │   ├── dynamic.py                  # 2차 동적 검색 (많이 보도된 사건 핵심어 생성·재검색)
 │   ├── coverage.py                 # 국방·특검 주제 누락 점검, 보충 매체(국방일보) 처리
@@ -102,18 +104,83 @@ newsletter_v2/
 │   ├── frontpage.py                # 조간 1면 톱 수집 (네이버 신문보기 A1면 첫 기사)
 │   ├── format_newsletter.py        # 뉴스레터 조판 (고정 링크 포함, 플레인 텍스트)
 │   ├── deliver.py                  # 텔레그램 발송 (분할·HTML 진하게 표시·재시도)
-│   └── main.py                     # 오케스트레이션 (generate / send / run / frontpage)
+│   └── main.py                     # 오케스트레이션 (generate / send / run / frontpage / paths)
 ├── scripts/
-│   └── eval_models.py              # AI 모델 비교 실측 (발송·커밋 없음, out/eval/에 보고서)
-├── tests/
-│   └── test_recall.py              # 기사 누락 재발 방지 시험 (python -m pytest tests)
+│   ├── eval_models.py              # AI 모델 비교 실측 (발송·커밋 없음, out/eval/에 보고서)
+│   └── release_info.py             # 릴리스 버전 해석·CHANGELOG 본문 추출 (release.yml이 사용)
+├── tests/                          # 시험 (python -m pytest tests)
+│   ├── test_recall.py              # 기사 누락 재발 방지
+│   ├── test_settings.py            # 데이터 폴더·설정 덮어쓰기
+│   ├── test_main_paths.py          # paths 명령
+│   └── test_release_info.py        # 릴리스 버전·CHANGELOG
 ├── newsletters/                    # 발송된 뉴스레터 아카이브 (자동 커밋됨)
-└── .github/workflows/
-    ├── newsletter.yml              # 스케줄러 (06:20 KST 1회 실행, selection-trace 아티팩트 업로드)
-    └── model-eval.yml              # 모델 비교 실측 (수동 실행만, 아티팩트만 남김)
+└── .github/
+    ├── actions/newsletter/action.yml  # 생성·커밋·발송 단계 (run.yml이 쓰는 내부 구성)
+    └── workflows/
+        ├── newsletter.yml          # 이 저장소의 스케줄러 (06:20 KST 1회 실행, selection-trace 아티팩트 업로드)
+        ├── run.yml                 # 다른 저장소가 버전을 지정해 부르는 진입점 (@v1)
+        ├── selftest.yml            # PR 점검 (단위 시험·배치 점검, 키 없음)
+        ├── release.yml             # 버전 릴리스 (수동 실행만)
+        └── model-eval.yml          # 모델 비교 실측 (수동 실행만, 아티팩트만 남김)
 ```
 
 ## 빠른 시작
+
+두 가지 방법이 있습니다. 같은 뉴스레터를 자기 키로 받아 보려는 경우에는 첫 번째를 권합니다.
+
+### 내 저장소에서 돌리기 (버전 호출)
+
+이 저장소를 복사하지 않고, 자기 GitHub 저장소에서 이 프로그램을 버전을 지정해 불러 돌립니다. 프로그램이 고쳐지면 `@v1`을 따라 다음 실행부터 반영됩니다. API 키는 각자 발급해 자기 저장소 Secrets에 등록하며, 이 저장소에는 어떤 키도 들어 있지 않습니다.
+
+> `@v1`과 시작용 저장소는 첫 릴리스(v1.0.0)부터 쓸 수 있습니다. 릴리스 여부와 최신 버전은 [릴리스 목록](https://github.com/stevelee0119/newsletter_v2/releases)에서, 버전별 변경은 [CHANGELOG.md](CHANGELOG.md)에서 확인합니다.
+
+1. **복사** — [시작용 저장소](https://github.com/stevelee0119/newsletter_v2-starter)에서 **Use this template**으로 자기 저장소를 만듭니다(빈 저장소에 아래 파일 하나를 직접 넣어도 됩니다).
+2. **Secrets 등록** — 자기 저장소 Settings → Secrets and variables → Actions에 `GEMINI_API_KEY`(필수)와 필요한 선택 키를 등록합니다. 발급 방법은 [SETUP.md](SETUP.md)에 있습니다.
+3. **수동 실행** — Actions 탭 → `daily-newsletter` → **Run workflow**로 한 번 돌려 확인합니다. 이후 매일 06:20 KST에 자동으로 돕니다.
+
+저장소 모습과 실행 파일:
+
+```
+내 저장소
+├── .github/workflows/newsletter.yml   ← 아래 파일 (필수, 이것 하나)
+├── config.yaml                        ← 선택: 바꾸고 싶은 항목만
+└── newsletters/                       ← 내 발송본이 매일 쌓임 (자동 생성)
+```
+
+```yaml
+name: daily-newsletter
+on:
+  schedule:
+    - cron: "20 21 * * *"   # 매일 06:20 KST
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  newsletter:
+    uses: stevelee0119/newsletter_v2/.github/workflows/run.yml@v1
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      NAVER_CLIENT_ID: ${{ secrets.NAVER_CLIENT_ID }}
+      NAVER_CLIENT_SECRET: ${{ secrets.NAVER_CLIENT_SECRET }}
+```
+
+- **설정 바꾸기**: 저장소 최상위에 `config.yaml`을 두면 거기 적은 **최상위 키만** 기본 설정([`config.yaml`](config.yaml)) 대신 쓰입니다. 파일이 없으면 기본 설정 그대로 돕니다. 최상위 키 단위로 통째로 바뀌므로, `keywords`처럼 안에 항목이 여럿인 키는 쓰려는 내용 전체를 적어야 합니다(적지 않은 분야는 검색하지 않습니다).
+
+  ```yaml
+  lookback_hours: 12        # 이 값만 바뀌고 나머지는 기본 설정을 따름
+  keywords:                 # keywords 전체를 대신함
+    defense: [국방부, 군사법원]
+    law: [대법원, 헌법재판소]
+  ```
+
+- **버전 고정**: `@v1`은 최신 v1.x를 따라갑니다. 바뀌지 않게 하려면 `@v1.0.0`처럼 정확한 버전이나 커밋 SHA를 적습니다.
+- **비용은 각자 부담**: GitHub Actions는 공개 저장소면 무료이고, 비공개 저장소는 무료 분량(월 2,000분) 한도가 있습니다. Gemini API 비용은 아래 [비용](#비용) 절을 보세요 — 가장 최근 추정은 실행당 약 $1.3 안팎이고, 이후 후보 확대로 더 늘 수 있습니다.
+- **키가 전달되는 곳**: 등록한 키는 매 실행마다 이 저장소에서 내려받은 프로그램에 전달됩니다. 이 저장소의 운영자를 신뢰하는 구조이며, 정확한 버전이나 커밋 SHA로 고정하면 실행되는 코드를 직접 정할 수 있습니다.
+- 편집 기준(키워드·매체 목록·분류 기준·AI 모델)은 v1 안에서도 계속 바뀝니다. 덮어쓰지 않은 항목은 이 저장소의 기준을 따라옵니다. 보증 없이 제공됩니다([라이선스](#라이선스)).
+
+### 이 저장소를 직접 운영하거나 로컬에서 실행하기
 
 ```bash
 git clone https://github.com/stevelee0119/newsletter_v2.git
@@ -131,9 +198,12 @@ export TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=...   # 선택 (없으면 발송 
 python -m src.main run
 ```
 
+- 환경변수 `NEWSLETTER_DATA_DIR`에 폴더를 지정하면 발송본(`newsletters/`)과 산출물(`out/`)을 그 폴더에 두고, 그 폴더의 `config.yaml`(선택)에 적은 최상위 키만 기본 설정 위에 덮어씁니다. 지정하지 않으면 이 저장소 폴더를 씁니다. 없는 폴더를 지정하면 만들지 않고 오류로 끝납니다.
+- `python -m src.main paths`는 지금 쓰는 설정·발송본·산출물 위치와 덮어쓴 설정 키를 JSON 한 줄로 보여 줍니다(파일 생성·발송 없음).
+
 ## 설정 변경
 
-모든 설정은 [`config.yaml`](config.yaml)에서 관리합니다.
+모든 설정은 [`config.yaml`](config.yaml)에서 관리합니다. 이 프로그램을 불러 쓰는 저장소는 자기 `config.yaml`에 바꿀 최상위 키만 적습니다([내 저장소에서 돌리기](#내-저장소에서-돌리기-버전-호출)).
 
 | 항목 | 설명 |
 |---|---|
@@ -189,8 +259,9 @@ python -m src.main run
 ## 문서
 
 - **[PRD.md](PRD.md)** — 제품 요구사항 문서 (설계 근거, 아키텍처, 제약사항)
-- **[SETUP.md](SETUP.md)** — 최초 설정 가이드 (Gemini·텔레그램·GitHub Secrets)
-- **[CLAUDE.md](CLAUDE.md)** — 저장소 작업 규칙 (문서 동기화·검증 원칙 등)
+- **[SETUP.md](SETUP.md)** — 최초 설정 가이드 (불러 쓰기·직접 운영, Gemini·텔레그램·GitHub Secrets)
+- **[CLAUDE.md](CLAUDE.md)** — 저장소 작업 규칙 (문서 동기화·검증·릴리스 원칙 등)
+- **[CHANGELOG.md](CHANGELOG.md)** — 버전별 변경 기록과 v1 동안 바꾸지 않는 범위
 - **[config.yaml](config.yaml)** — 키워드·섹션·언론사 순위 설정
 - **[newsletters/](newsletters/)** — 발송된 뉴스레터 아카이브
 

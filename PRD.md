@@ -4,7 +4,7 @@
 |---|---|
 | 문서 버전 | v2.0 (2026-08-02) |
 | 제품명 | 국방·법무 주요 뉴스 브리핑 자동화 |
-| 대상 사용자 | 운영자 본인 (1인 수신) |
+| 대상 사용자 | 운영자 본인 (1인 수신). 2026-12-25부터 이 프로그램을 자기 저장소에서 불러 돌리는 사람도 대상(§2·§4 "버전 호출") |
 | 저장소 | github.com/stevelee0119/newsletter_v2 |
 
 이 문서는 **현재 구현된 프로그램을 그대로 재현할 수 있을 정도의 상세도**를 목표로 한다. 코드가 바뀌면 이 문서(그리고 README.md·SETUP.md)도 함께 갱신한다 — 하단 "문서 동기화 원칙" 참조.
@@ -38,6 +38,11 @@
 | 뉴스 소스 | 구글 뉴스 RSS (한국판, API 키 불필요) |
 | 기사 시효 | 발송 시각 기준 **24시간 이내 작성** 기사만 포함, 원문 페이지 실제 발행 시각으로 재검증(분류 전·최종 2회), 최종 단계에서 발행일 확인 불가 기사는 제외(fail-closed), 최근 7일 발송본에 실린 URL은 재수록 금지 |
 | 아카이브 | 저장소 `newsletters/YYYY-MM-DD.md` 커밋 |
+| 릴리스 대상 (2026-12-25) | 이 프로그램을 **직접 돌릴 사람**. 받아 보기만 하는 구독자용 배포(채널 운영 등)는 대상이 아님 |
+| 릴리스 방식 (2026-12-25) | **버전 호출** — 받는 사람이 자기 저장소에서 `run.yml@v1`을 불러 돌린다(§4). 템플릿 복사·포크 방식은 채택하지 않음(복사본이 갱신을 따라오지 못하고, 포크는 발송본 파일이 매일 충돌) |
+| 시작용 저장소 (2026-12-25) | 실행 파일과 안내문만 든 공개 템플릿 저장소 `newsletter_v2-starter`를 만든다. 발송본이 없는 상태로 배포하고, 그 저장소 자체에서는 예약 실행이 돌지 않게 한다 |
+| 윈도우 설치본 (2026-12-25) | 만들지 않음(작업 중단). Docker·PyPI 배포도 범위 밖 |
+| API 키 | 받는 사람이 각자 발급해 자기 저장소 Secrets에 등록. 저장소·릴리스·발송본·로그에 키를 넣지 않음 |
 
 ---
 
@@ -225,10 +230,64 @@ GitHub Actions (cron 06:20 KST 1회)
 | 조간 1면 톱 수집 | `src/frontpage.py` |
 | 조판 | `src/format_newsletter.py` |
 | 발송 (텔레그램) | `src/deliver.py` |
-| 오케스트레이션 (generate / send / frontpage) | `src/main.py` |
-| 스케줄러 | `.github/workflows/newsletter.yml` |
-| 누락 재발 방지 시험(`python -m pytest tests`) | `tests/test_recall.py` |
+| 오케스트레이션 (generate / send / run / frontpage / paths) | `src/main.py` |
+| 데이터 폴더 해석·설정 읽기와 덮어쓰기 | `src/settings.py` |
+| 스케줄러(이 저장소의 매일 발송) | `.github/workflows/newsletter.yml` |
+| 다른 저장소가 부르는 진입점(재사용 워크플로) | `.github/workflows/run.yml` |
+| 생성·커밋·발송 단계(복합 액션, `run.yml`·`selftest.yml`이 사용) | `.github/actions/newsletter/action.yml` |
+| PR 점검(단위 시험·배치 점검, 키 없음) | `.github/workflows/selftest.yml` |
+| 버전 릴리스(수동 실행만) | `.github/workflows/release.yml`, `scripts/release_info.py`, `CHANGELOG.md` |
+| 시험(`python -m pytest tests`) | `tests/test_recall.py`(누락 재발 방지), `tests/test_settings.py`, `tests/test_main_paths.py`, `tests/test_release_info.py` |
 | 모델 비교 실측 | `scripts/eval_models.py`, `.github/workflows/model-eval.yml` |
+
+### 버전 호출·데이터 폴더·릴리스 (2026-12-25)
+
+다른 사람이 자기 저장소에서 이 프로그램을 버전을 지정해 불러 돌리기 위한 구조. 운영자의 매일 발송(`newsletter.yml`)은 이 구조를 쓰지 않고 이전과 같이 돈다.
+
+**호출 구조**
+
+```
+받는 사람 저장소의 .github/workflows/newsletter.yml  (schedule / workflow_dispatch, permissions: contents: write)
+ └─ uses: stevelee0119/newsletter_v2/.github/workflows/run.yml@v1   ← 재사용 워크플로(on: workflow_call)
+     ├─ actions/checkout            → data/     부르는 쪽 저장소 (config.yaml 선택, newsletters/)
+     ├─ actions/checkout            → program/  이 저장소, 부른 버전 그대로
+     │                                (repository: job.workflow_repository, ref: job.workflow_sha)
+     └─ ./program/.github/actions/newsletter (복합 액션, mode: run)
+         setup-python 3.12 → pip install → generate → selection-trace 업로드
+         → data/에서 newsletters/만 커밋·푸시(HEAD:$GITHUB_REF_NAME) → send
+         (모든 파이썬 단계: 작업 폴더 program/, NEWSLETTER_DATA_DIR=<workspace>/data)
+```
+
+- `run.yml`이 받는 값 — secrets: `GEMINI_API_KEY`(필수), `TELEGRAM_BOT_TOKEN`·`TELEGRAM_CHAT_ID`·`NAVER_CLIENT_ID`·`NAVER_CLIENT_SECRET`·`ANTHROPIC_API_KEY`(선택, 없으면 그 단계만 건너뜀). inputs: `force`(기본 `true`), `resend`(기본 `false`) — 뜻은 `newsletter.yml`의 수동 실행 입력과 같고, 둘 다 수동 실행(`workflow_dispatch`)일 때만 적용된다(예약 실행은 강제 재생성하지 않음). 동시 실행은 `concurrency: newsletter-run`으로 하나씩.
+- 호출된 워크플로 안의 `actions/checkout`은 기본으로 **부르는 쪽** 저장소를 내려받는다. 그래서 프로그램은 `job.workflow_repository`·`job.workflow_sha`로 따로 내려받는다 — `@v1`이든 `@v1.2.0`이든 부른 버전의 코드가 돈다.
+- 복합 액션에서는 `secrets`를 쓸 수 없어 키를 입력으로 넘긴다. 다른 계정에서 부를 때는 `secrets: inherit`를 쓸 수 없어 secret을 하나씩 적어 넘긴다.
+- 호출된 워크플로는 부르는 쪽이 준 `GITHUB_TOKEN` 권한을 낮출 수만 있다 → 받는 사람 파일에 `permissions: contents: write`가 있어야 발송본을 푸시할 수 있다.
+- 복합 액션이 `newsletter.yml`과 다른 점: 커밋 메시지 날짜가 KST 기준(`TZ=Asia/Seoul date`), 푸시 대상이 `main` 고정이 아니라 실행 중인 브랜치. 부르는 쪽 저장소에는 `newsletters/`만 커밋하고 프로그램 코드·`out/`은 커밋하지 않는다.
+- 복합 액션의 `mode: check`는 `python -m src.main paths`만 실행한다(키·커밋·발송 없음, PR 점검용). `run.yml`의 공개 입력에는 시험 전용 스위치를 두지 않는다 — 공개 입력은 v1 약속 범위에 들어가 뺄 수 없기 때문이다.
+- 실행 단계가 `newsletter.yml`과 복합 액션 두 곳에 있다. 한쪽을 바꾸면 다른 쪽도 함께 바꾼다(`CLAUDE.md` 릴리스 규칙).
+
+**데이터 폴더 — `NEWSLETTER_DATA_DIR` (`src/settings.py`)**
+
+| | 지정 안 함(이전과 동일) | 지정함 |
+|---|---|---|
+| 설정 | 프로그램 폴더의 `config.yaml` 전체 | 프로그램 기본 설정 위에 `<DATA>/config.yaml`을 덮어씀(파일이 없으면 기본 설정 그대로) |
+| 발송본 | 프로그램 폴더의 `newsletters/` | `<DATA>/newsletters/` |
+| 산출물 | 프로그램 폴더의 `out/` | `<DATA>/out/` |
+
+- 빈 문자열·공백뿐인 값은 지정하지 않은 것으로 본다(GitHub Actions는 없는 값을 `""`로 넘긴다). 가리키는 폴더가 없으면 만들지 않고 변수 이름이 든 오류로 끝낸다(오타로 엉뚱한 곳에 쌓이는 것을 막음). 값이 프로그램 폴더 자신이면 덮어쓰기를 적용하지 않는다.
+- 덮어쓰기 규칙: **최상위 키 단위로 통째로 바꾼다**(깊은 병합 없음). 중첩 항목 일부만 바꾸려면 그 최상위 키 전체를 적는다.
+- 덮어쓰기 파일이 비었거나 주석뿐이면 덮어쓰기가 없는 것과 같다. 최상위가 `키: 값` 형식이 아니거나 YAML 문법이 틀리면 파일 이름이 든 오류로 끝낸다.
+- 값 없이 키만 적은 항목(`keywords:`)은 무시하고 기본값을 유지하며 경고를 남긴다. 프로그램이 모르는 최상위 키는 경고를 남기고 그대로 적용한다(오타 발견용). 기본 `config.yaml`에는 없지만 코드가 읽는 선택 키(`classify_effort`·`classify_max_tokens`·`classify_thinking`·`gemini_classify_retry_delay`·`gemini_content_filter`)는 경고 대상이 아니다.
+- `python -m src.main paths`: 설정·발송본·산출물 위치와 덮어쓴 키를 JSON 한 줄로 출력한다(키: `data_dir`·`default_config`·`override_config`·`override_keys`·`archive_dir`·`out_dir`). 파일을 만들지 않고 네트워크를 쓰지 않는다. 데이터 폴더를 지정했을 때 `generate`는 시작할 때 `데이터 폴더: … (설정 덮어쓰기: …)`를 로그에 남긴다.
+
+**PR 점검 — `selftest.yml`**: `pull_request`(코드·시험·워크플로 경로가 바뀐 경우)와 수동 실행. `permissions: contents: read`. 두 작업: `unit`(`pip install -r requirements.txt "pytest>=8,<10"` → `python -m pytest tests`), `layout`(프로그램을 `program/`에 내려받고 `data/config.yaml`에 `lookback_hours: 12`만 둔 뒤 복합 액션을 `mode: check`로 실행해 위치·덮어쓴 키가 맞는지, 데이터 폴더와 프로그램 폴더에 파일이 생기지 않는지 확인). 키를 쓰지 않고 커밋·발송도 없다. `run.yml` 전체 경로(생성·데이터만 커밋·발송)는 시작용 저장소에서 수동 실행으로만 확인한다 — 이 저장소에서 키와 함께 끝까지 돌리면 운영 발송본을 덮어쓰고 운영 채팅으로 다시 발송하기 때문이다.
+
+**버전 규칙과 릴리스 — `release.yml`, `scripts/release_info.py`, `CHANGELOG.md`**
+
+- 태그 `vX.Y.Z`, 이동 태그 `v1`(최신 v1.x.y를 가리킴). 받는 사람의 기본 호출은 `@v1`, 고정하려면 `@v1.2.0`이나 커밋 SHA.
+- **v1 동안 깨지 않는 범위**: 호출 경로(`.github/workflows/run.yml`), secrets·inputs의 이름과 의미, 데이터 폴더 구조, 덮어쓰기 규칙. 깨는 변경은 `v2`로 낸다. **약속하지 않는 범위**: 편집 기준(키워드·매체 목록·분류 프롬프트·모델) — v1 안에서 계속 바뀐다. 설정 키의 이름·형식을 바꿔 받는 사람의 덮어쓰기를 고쳐야 하는 변경은 `CHANGELOG.md`에 "설정 변경 필요"로 표시한다.
+- `release.yml`은 `workflow_dispatch`만(입력 `version`: `1.0.0`, 시험판 `1.0.0-rc.1`, 앞의 `v`는 있어도 됨). 순서: 기본 브랜치인지 확인 → `python -m pytest tests` → `scripts/release_info.py`로 버전 형식(`X.Y.Z` 또는 `X.Y.Z-rc.N`)과 `CHANGELOG.md`의 `## vX.Y.Z` 항목 확인(시험판은 정식 버전의 항목을 본문으로 씀) → 같은 태그가 있으면 실패(덮어쓰지 않음) → `gh release create`로 태그·GitHub Release 생성(본문은 CHANGELOG 항목, 시험판은 `--prerelease`) → 정식 릴리스일 때만 `v1`을 옮김.
+- 공개 릴리스는 시험판을 포함해 사용자가 지시했을 때만 실행한다. 이 구조는 저장소가 공개로 남는 것을 전제한다.
 
 ### 주요 Python 의존성 (`requirements.txt`)
 | 패키지 | 용도 |
@@ -248,6 +307,8 @@ GitHub Actions (cron 06:20 KST 1회)
 | `NAVER_CLIENT_ID` / `NAVER_CLIENT_SECRET` | NAVER API HUB Application의 Client ID / Client Secret — 네이버 뉴스 검색 API(수집 보강·일정 기사 검색, 2026-12-18, API HUB 이관 2026-12-19) | 선택 (없으면 건너뜀) |
 | `ANTHROPIC_API_KEY` | Claude API (모델 비교 측정·Claude 경로) | 측정 시 |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | 텔레그램 발송 | ✅ (없으면 발송 건너뜀) |
+
+이 프로그램을 불러 쓰는 저장소(§4 "버전 호출")는 **자기 저장소에 같은 이름으로** 등록하고, 실행 파일의 `secrets:`에서 하나씩 넘긴다. `run.yml` 기준으로는 `GEMINI_API_KEY`만 필수이고 나머지는 선택이다.
 
 ### 주요 config.yaml 키
 | 키 | 설명 | 기본값 |
@@ -311,7 +372,7 @@ GitHub Actions (cron 06:20 KST 1회)
 - **비용**: 인프라 0원(공개 저장소 기준 Actions 무제한). Gemini 실행당 약 $0.50(2단계 hydrogen ~$0.22 + 3단계 Neon ~$0.29, 2026-12-12 실측), 월 약 $15. 유료 결제(자동 충전) 전제. Claude는 운영 발송에 쓰지 않음(측정·Claude 경로 전용)
 - **토큰/시간 상한**: 후보 185건 상한(1차) → Gemini 4 Hydrogen으로 추가 축소 → Neon 호출 1회(일시 오류 시 최대 3회). 본문 발췌는 `CONTENT_EXCERPT_CHARS`로 상한 고정
 - **안정성**: RSS 개별 키워드 실패는 건너뛰고 계속, 링크 복원·본문 추출·발행시각 추출 실패는 각각 그레이스풀 폴백, 2단계 Gemini 필터 실패는 원본 후보로 계속 진행. 3단계 Neon은 재시도 후에도 실패하면 대체 없이 워크플로 실패(GitHub 알림)로 드러낸다. 이때 당일분은 발송되지 않으며, 다음 예약 실행이 자동으로 다시 보내지는 않으므로 수동 재실행(`force=true`)으로 복구한다(백업 크론은 2026-10-09 단순화로 제거 — §3.8)
-- **보안**: 모든 키는 GitHub Secrets, 저장소에 평문 저장 금지
+- **보안**: 모든 키는 GitHub Secrets, 저장소에 평문 저장 금지. 불러 쓰는 경우 키는 부르는 쪽 저장소의 Secrets에만 있고, 이 저장소·릴리스·발송본에는 들어가지 않는다. 키를 쓰는 워크플로(`newsletter.yml`·`model-eval.yml`)는 PR·푸시로 돌지 않으며, PR에서 도는 `selftest.yml`은 키를 쓰지 않는다
 
 ---
 
@@ -331,6 +392,7 @@ GitHub Actions (cron 06:20 KST 1회)
 | **의존성 상한 의도적 상향(2026-12-07)** | 상한 정책에 따라 막혀 있던 메이저 업데이트를 재검증 후 반영: `anthropic>=2.17,<3`, `google-genai>=3.7,<4`, `selectolax>=1.0.2,<2`, `googlenewsdecoder>=0.2.2,<0.3`(0.2.2부터 `selectolax` 1.x와 함께 import·디코딩 정상 — 실제 구글 뉴스 RSS 링크 3건 복원 실측). 워크플로 액션은 `actions/checkout@v7`·`actions/setup-python@v7`. 검증 범위: 새 버전 설치·전 모듈 import·SDK 호출 인자(`output_config`·`thinking`·`response_json_schema`) 수용 여부·링크 복원. **Claude·Gemini 실제 호출은 API 키가 없는 환경이라 미검증** — 병합 후 첫 `workflow_dispatch` 실행 로그로 확인할 것 |
 | **조간 1면 톱의 정확도·출처 의존(2026-12-14)** | 네이버 신문보기 A1면 목록의 첫 기사를 톱으로 간주하므로, 언론사가 넘긴 목록 순서가 실제 지면 배치와 다르면 톱이 아닌 1면 기사가 실릴 수 있음(매일경제는 자사 사이트 목록과 첫 기사가 자주 다름 — 대조 결과 §3.5.1). 네이버가 페이지 구조를 바꾸면 두 파서 모두 실패해 "확인 못 함"으로 표기되며 뉴스레터 생성은 계속됨 — 로그 `1면 톱 수집: N/10`으로 확인. 휴간일(신정·설·추석 연휴 등)은 지면 목록이 없어 전체 "확인 못 함" 한 줄로 표기 |
 | 사설 저장소일 경우 | Actions 무료 2,000분/월 한도 내 운영 가능하나 대기시간 포함 시 빠듯 → **공개 저장소 권장** |
+| **버전 호출 릴리스에 따르는 위험(2026-12-25)** | (1) **동시 장애** — 결함 있는 버전에 `v1`을 옮기면 `@v1`을 따라오는 사람 전원이 같은 날 영향을 받는다. PR 점검·시험판·버전 고정으로 줄일 뿐 없애지 못한다. (2) **공급망** — `v1`은 움직이는 태그라, 운영자 계정이 탈취되면 받는 사람의 키를 받는 코드가 바뀔 수 있다. 받는 사람 안내에 고정 방법(`@v1.0.0`·커밋 SHA)을 적었고, 태그 보호는 운영자가 저장소 설정에서 정한다. (3) **유지 기대** — Apache-2.0 제7조로 보증 의무는 없지만, 릴리스하면 외부 변화에 맞춰 고쳐 줄 것이라는 사실상의 기대가 생긴다. (4) **secret 추가** — 다른 계정에서 부를 때는 secret을 하나씩 넘겨야 해서, 새 선택 연동을 추가하면 받는 사람이 실행 파일에 한 줄을 더해야 쓸 수 있다(더하지 않으면 그 단계만 건너뜀). (5) **두 벌의 실행 단계** — `newsletter.yml`과 복합 액션이 같은 단계를 따로 갖고 있어 한쪽만 고치면 어긋난다(`CLAUDE.md` 릴리스 규칙으로 완화, 나중에 `newsletter.yml`이 `run.yml`을 부르게 합치는 것은 별도 결정). (6) **공개 유지** — 릴리스 뒤 저장소를 비공개로 바꾸면 받는 사람 전원이 중단된다. (7) **약관·저작권** — 여러 사람이 각자 돌리면 수집 부하와 노출이 사람 수만큼 는다. 구글 뉴스 비공식 호출, 네이버 페이지 수집, 기사 본문의 AI 분석은 약관 조문과 판례를 갖춰 따로 검토할 사안이며 여기서는 결론을 내지 않았다(미검토) |
 | RSS `pubDate` 누락/부정확 | 발행일 확인 불가 기사는 수집 단계에서 엄격 배제. `pubDate`가 부정확한 경우는 §3.6 신선도 이중 검증으로 보완 |
 | **Google `pubDate` 재색인 오염 + 발행일 추출 실패의 fail-open(2026-12-18 발견)** | JTBC `/video/` 페이지는 `article:published_time` 없이 `uploadDate`(JSON-LD, 230KB 지점)만 있어 150KB 탐색 상한·패턴 누락으로 `page_published=None` → URL에도 날짜 없음 → "둘 다 없으면 통과" 규칙으로 5월 기사가 발송됨. **대응**: §3.2 패턴 확장·탐색 상한 1MB, §3.6 분류 전 재검증·최종 fail-closed·기발송 URL 차단. 발행일 표기가 전혀 없는 소규모 매체 기사는 정상 기사라도 분류 전에 제외(의도된 동작, `freshness_drop_unverified: false`로 이전 동작 복귀 가능). 잔여 위험:, 1차 중복 제거 클러스터 대표가 과거 기사로 빠지면 같은 클러스터의 최신 기사도 함께 빠짐 |
 | **URL에 발행일이 없는 언론사(네이버 등)** | 이전 버전은 URL 임베디드 날짜에만 의존해 이 경우 신선도 재검증이 무력화됐음 → 원문 페이지 메타태그 기반 실제 발행 시각(`page_published`)을 최우선 신호로 추가해 해결 |
@@ -357,7 +419,8 @@ GitHub Actions (cron 06:20 KST 1회)
 | M7 | sonnet-5 전환(thinking 비활성화) + daily_summary | v2.0 포함 |
 | M8 | 3단계 필터링(로컬 특이단어 신호 + Gemini 콘텐츠 필터 + Claude 최종 안전망) + 신선도 이중 검증(페이지 메타태그) | v2.0 포함 |
 | M9 | 3단계 분류 Gemini 4 Neon(MEDIUM) 전환(대체 경로 없음, 같은 모델 재시도) + 발송 채널 텔레그램 단일화 — 2026-12-12 모델 비교 실측 근거 | v3.0 |
-| 추후 | 임시 서브섹션 운영, 수신자 확대, 품질 튜닝, 2단계 hydrogen 전환 측정 | 백로그 |
+| M10 | 버전 호출 릴리스 — 데이터 폴더 분리(`NEWSLETTER_DATA_DIR`·설정 덮어쓰기), 호출 진입점 `run.yml`, PR 점검 `selftest.yml`, 수동 릴리스 `release.yml`·`CHANGELOG.md`(2026-12-25). 시작용 저장소·시험판·`v1.0.0` 릴리스는 사용자 지시 후 진행 | 구현(릴리스 전) |
+| 추후 | 임시 서브섹션 운영, 수신자 확대, 품질 튜닝, 2단계 hydrogen 전환 측정, `newsletter.yml`을 `run.yml` 호출로 통합 | 백로그 |
 
 ---
 
@@ -370,5 +433,6 @@ GitHub Actions (cron 06:20 KST 1회)
 | `PRD.md`(본 문서) | 요구사항·아키텍처·파이프라인 단계·config 키·Secrets·리스크가 바뀌었을 때 — "지금 구현을 그대로 재현할 수 있는 상세도" 유지가 기준 |
 | `README.md` | 기능 요약·동작 방식 다이어그램·프로젝트 구조·설정표·비용·발송 채널표가 바뀌었을 때 |
 | `SETUP.md` | 새 Secret·새 외부 서비스 연동·설정 절차·트러블슈팅이 추가/변경됐을 때 |
+| `CHANGELOG.md` | 이 프로그램을 불러 쓰는 사람에게 보이는 변경이 있을 때(다음 버전 항목에 적는다) |
 
 기준: **"이 변경으로 인해 세 문서 중 하나라도 사실과 달라졌는가?"** — 그렇다면 같은 작업에서 함께 고친다.
