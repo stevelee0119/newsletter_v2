@@ -70,7 +70,7 @@
 - 기본 설정(불러 쓰는 실행): 미설정이면 수집을 시작하기 전에 `GEMINI_API_KEY가 없습니다`로 멈춰 **워크플로가 실패로 끝나고 발송되지 않습니다**(Claude 대체 경로 없음, `classify_fallback: false`).
 - 이 저장소 운영(3단계가 Claude Opus 5.6, §3): 미설정이어도 멈추지는 않지만 2단계 필터와 보조 단계가 모두 빠지고, Claude가 실패했을 때 대체할 Neon도 쓸 수 없습니다. 반드시 등록하세요.
 
-> 유료 결제(자동 충전)를 켜 두세요. 실행당 비용은 [README 비용 절](README.md#비용)을 보세요. 크레딧이 떨어지면 HTTP 402로 실패합니다.
+> 유료 결제(자동 충전)를 켜 두세요. 실행당 비용은 [README 비용 절](README.md#비용)을 보세요. 크레딧이 떨어지면 HTTP 402로 실패합니다. 이 저장소의 매일 발송은 3단계 분류가 Claude라서 그날도 발송은 되지만, Gemini가 맡는 보조 단계(2차 동적 검색·2단계 콘텐츠 필터·주제 누락 점검·최종 중복 점검)가 모두 건너뛰어지고 실행은 성공으로 표시됩니다(2026-12-26 발생). 로그에 `402`·`RESOURCE_EXHAUSTED`가 보이면 [AI Studio](https://aistudio.google.com/projects)에서 충전합니다.
 
 1. https://aistudio.google.com/apikey 접속 → Google 계정으로 로그인
 2. **"Create API key"** → **"Create API key in new project"** 선택(기존 프로젝트를 선택하면 무료 할당량이 `0`으로 나올 수 있습니다)
