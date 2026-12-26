@@ -44,6 +44,11 @@ def test_one_day_window_uses_the_default_query(monkeypatch):
     assert jobs == [("군사법원", "defense", None), ("대법원", "law", None)]
 
 
+def test_missing_window_setting_keeps_the_default_query(monkeypatch):
+    """설정에 lookback_hours가 없으면 수집 시효는 여유를 둔 28시간이지만 검색어는 이전과 같은 하루치다."""
+    assert _collect_jobs(monkeypatch, {}) == [("군사법원", "defense", None), ("대법원", "law", None)]
+
+
 def test_three_day_window_searches_three_days(monkeypatch):
     """월요일 호(72시간): 'when:1d'로는 금·토 기사를 구글에서 받지 못한다."""
     jobs = _collect_jobs(monkeypatch, {"lookback_hours": 72})

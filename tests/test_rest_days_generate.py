@@ -138,3 +138,29 @@ def test_bad_rest_setting_stops_before_collection(monkeypatch, tmp_path):
     monkeypatch.delenv("RUN_ON_REST_DAY", raising=False)
     with pytest.raises(RuntimeError, match="rest_weekdays"):
         _run(monkeypatch, tmp_path, MON, {"rest_weekdays": "주말"})
+
+
+def test_run_says_which_period_it_covers(monkeypatch, tmp_path, caplog):
+    """첫 월요일 호를 로그로 확인할 수 있게 실제 수집 기간(시작~끝, KST)을 남긴다."""
+    monkeypatch.delenv("RUN_ON_REST_DAY", raising=False)
+    with caplog.at_level("INFO"):
+        _run(monkeypatch, tmp_path, MON, WEEKEND, issues=["2026-12-25"])
+    assert "수집 기간: 2026-12-25 06:20 ~ 2026-12-28 06:20 (KST, 72시간)" in caplog.text
+
+
+def test_hand_run_on_a_rest_day_warns_about_the_gap(monkeypatch, tmp_path, caplog):
+    """수집 기간은 실행 시각에서 거꾸로 센다 — 쉬는 날 오후에 손으로 내면 그 앞(금요일 아침분)은 어느 호에도 실리지 않는다."""
+    monkeypatch.setenv("RUN_ON_REST_DAY", "true")
+    sunday_afternoon = datetime(2026, 12, 27, 15, 0, tzinfo=KST)
+    with caplog.at_level("INFO"):
+        _run(monkeypatch, tmp_path, sunday_afternoon, WEEKEND, issues=["2026-12-25"])
+    assert "수집 기간: 2026-12-25 15:00 ~ 2026-12-27 15:00 (KST, 48시간)" in caplog.text
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any("쉬는 요일 수동 발행" in m and "2026-12-25 15:00" in m for m in warnings)
+
+
+def test_ordinary_run_has_no_rest_day_warning(monkeypatch, tmp_path, caplog):
+    monkeypatch.delenv("RUN_ON_REST_DAY", raising=False)
+    with caplog.at_level("INFO"):
+        _run(monkeypatch, tmp_path, MON, WEEKEND, issues=["2026-12-25"])
+    assert "쉬는 요일 수동 발행" not in caplog.text

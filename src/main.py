@@ -188,6 +188,13 @@ def generate(force: bool = False) -> bool:
         log.info("쉬어서 내지 않은 %d일(%s ~ %s) 몫까지 싣습니다 — 수집 범위 %s시간 → %s시간",
                  skipped, (now.date() - timedelta(days=skipped)).isoformat(),
                  (now.date() - timedelta(days=1)).isoformat(), base_lookback, config["lookback_hours"])
+    # 수집 기간은 실행 시각에서 거꾸로 센다. 첫 월요일 호처럼 범위가 달라지는 날을 로그로 확인할 수 있게 남긴다.
+    lookback = config.get("lookback_hours", 24)
+    starts = (now - timedelta(hours=lookback)).strftime("%Y-%m-%d %H:%M")
+    log.info("수집 기간: %s ~ %s (KST, %g시간)", starts, now.strftime("%Y-%m-%d %H:%M"), lookback)
+    if now.weekday() in rest:  # RUN_ON_REST_DAY로 연 실행만 여기까지 온다
+        log.warning("쉬는 요일 수동 발행 — 이 호는 %s부터 다룹니다. 그 앞에서 마지막 발행일 호 뒤에 나온 기사는 이 호에도 "
+                    "다음 발행일 호에도 실리지 않습니다(평소 발행 시각보다 늦게 돌린 만큼 비는 구간이 생깁니다)", starts)
 
     articles = collect_all(config)
     if not articles:
@@ -338,7 +345,7 @@ def send() -> None:
         log.info("기존 아카이브(%s)로 텔레그램 재발송합니다", archive.name)
         full_text = archive.read_text(encoding="utf-8")
     else:
-        log.info("발송할 산출물이 없습니다 — 스킵 (이미 발송되었거나 생성 실패)")
+        log.info("발송할 산출물이 없습니다 — 스킵 (쉬는 요일이거나, 이미 발송되었거나, 생성 실패)")
         return
 
     if not (os.environ.get("TELEGRAM_BOT_TOKEN") and os.environ.get("TELEGRAM_CHAT_ID")):

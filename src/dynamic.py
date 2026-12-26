@@ -115,7 +115,8 @@ def expand(articles: list[dict], config: dict) -> list[dict]:
     now = datetime.now(timezone.utc)
     lookback = config.get("lookback_hours", 28)
     since = now - timedelta(hours=lookback)
-    results, _ = _run_rss_jobs([(q, c, _window_query(q, lookback)) for q, c in queries], since, "2차 동적 검색")
+    days = config.get("lookback_hours", 24)
+    results, _ = _run_rss_jobs([(q, c, _window_query(q, days)) for q, c in queries], since, "2차 동적 검색")
     try:
         from .naver import collect_naver
 

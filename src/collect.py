@@ -549,7 +549,9 @@ def collect_all(config: dict) -> list[dict]:
     lookback = config.get("lookback_hours", 28)
     since = now - timedelta(hours=lookback)
 
-    jobs = [(kw, cat, _window_query(kw, lookback)) for cat, kws in config["keywords"].items() for kw in kws]
+    # 검색어의 기간은 설정값만 따른다 — 설정에 없을 때 수집 시효에 두는 여유(28시간) 때문에 이틀치를 찾지 않게 한다.
+    days = config.get("lookback_hours", 24)
+    jobs = [(kw, cat, _window_query(kw, days)) for cat, kws in config["keywords"].items() for kw in kws]
     results, counts = _run_rss_jobs(jobs, since, "1차 수집")
 
     if config.get("split_saturated_queries", True):

@@ -32,7 +32,7 @@ from datetime import datetime, timedelta, timezone
 
 from rapidfuzz import fuzz
 
-from .rest_days import coverage_period
+from .rest_days import coverage_period, window_days
 
 log = logging.getLogger(__name__)
 
@@ -163,6 +163,25 @@ def _priority_score(article: dict, config: dict) -> int:
     )
 
 
+# 수집 범위가 하루를 넘는 호(쉰 다음 첫 호)에서, 발행 시각이 이만큼 넘게 떨어진 기사는 1단계에서 묶지 않는다.
+# 매일 냈다면 서로 다른 호의 후보였을 기사다. 묶으면 매체 순위로 대표를 고르므로 금요일의 '영장 청구'가 일요일의
+# '영장 기각'을 흡수해 결과 기사가 사라진다(_STAGES가 막는 것과 같은 문제가 사흘치에서는 모든 사건에 생긴다).
+# 묶지 않고 남기면 2단계(latest_stage_ids)와 3단계 규칙 2('진행 단계가 가장 나중인 쪽')가 고른다.
+_SAME_ISSUE_HOURS = 24
+
+
+def _published_at(article: dict) -> datetime | None:
+    try:
+        when = datetime.fromisoformat(article.get("published") or "")
+    except (TypeError, ValueError):
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone(timedelta(hours=9)))
+
+
+def _far_apart(a: datetime | None, b: datetime | None) -> bool:
+    return a is not None and b is not None and abs(a - b) > timedelta(hours=_SAME_ISSUE_HOURS)
+
+
 def dedupe(
     articles: list[dict], config: dict, over_limit: list[dict] | None = None, merged: list[dict] | None = None
 ) -> list[dict]:
@@ -193,16 +212,20 @@ def dedupe(
     df = _document_frequency(all_tokens)
     n_docs = len(unique)
 
+    # 수집 범위가 하루 이내면 발행 시각을 보지 않는다(이전과 같은 묶음).
+    long_window = window_days(config.get("lookback_hours", 24)) > 1
     representatives: list[dict] = []
     norm_cache: list[str] = []
     tokens_cache: list[set[str]] = []
+    time_cache: list[datetime | None] = []
     cluster_sources: list[set[str]] = []
     for a, tokens in zip(unique, all_tokens):
         norm = normalize_title(a["title"])
+        when = _published_at(a) if long_window else None
         hit = next(
             (
-                i for i, (rep_norm, rep_tokens) in enumerate(zip(norm_cache, tokens_cache))
-                if _is_similar(
+                i for i, (rep_norm, rep_tokens, rep_when) in enumerate(zip(norm_cache, tokens_cache, time_cache))
+                if not _far_apart(when, rep_when) and _is_similar(
                     norm, tokens, rep_norm, rep_tokens,
                     threshold, overlap_threshold, min_shared_tokens, df, n_docs, distinctive_idf,
                     distinctive_max_df,
@@ -214,6 +237,7 @@ def dedupe(
             representatives.append(a)
             norm_cache.append(norm)
             tokens_cache.append(tokens)
+            time_cache.append(when)
             cluster_sources.append({a["source"]})
         else:
             cluster_sources[hit].add(a["source"])
