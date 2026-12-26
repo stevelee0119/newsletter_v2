@@ -35,6 +35,7 @@ from .dynamic import expand as expand_dynamic
 from .deliver import send_telegram
 from .expert_feeds import fetch_expert_posts, one_per_feed
 from .format_newsletter import format_newsletter
+from .rest_days import rest_weekdays, skipped_days
 from .schedules import fetch_schedules
 from .settings import load_config, read_operating, read_override, resolve_paths
 
@@ -53,8 +54,16 @@ def _load_config() -> dict:
     return load_config(PATHS)
 
 
+def _now() -> datetime:
+    return datetime.now(KST)
+
+
 def _archive_path(now: datetime) -> Path:
     return ARCHIVE_DIR / f"{now.strftime('%Y-%m-%d')}.md"
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").lower() in ("1", "true", "yes")
 
 
 # 기사 줄이 아닌 '• ' 줄: 일정·고정 링크('• 라벨 : 링크'·'• 라벨 : 확인 못 함'), 안내문('• (…'),
@@ -136,8 +145,8 @@ def _report_classification(stats: dict) -> None:
 
 
 def generate(force: bool = False) -> bool:
-    """뉴스레터 생성. 이미 당일분이 있고 force=False이면 스킵."""
-    now = datetime.now(KST)
+    """뉴스레터 생성. 이미 당일분이 있고 force=False이면 스킵. 쉬는 요일이면 force여도 스킵."""
+    now = _now()
     archive = _archive_path(now)
     if PATHS.data_dir != PATHS.root:
         log.info("데이터 폴더: %s (설정 덮어쓰기: %s)", PATHS.data_dir,
@@ -146,7 +155,7 @@ def generate(force: bool = False) -> bool:
         log.info("운영 설정 덮어쓰기: %s (%s)", PATHS.operating_config.name,
                  ", ".join(sorted(map(str, read_operating(PATHS)))) or "없음")
     # 환경변수 FORCE_GENERATE=true이거나 매개변수 force=True이면 강제 재생성 허용
-    is_forced = force or os.environ.get("FORCE_GENERATE", "").lower() in ("1", "true", "yes")
+    is_forced = force or _env_flag("FORCE_GENERATE")
     if archive.exists() and not is_forced:
         log.info("당일 뉴스레터가 이미 존재합니다 (%s) — 생성 스킵 (강제 생성은 FORCE_GENERATE=true 또는 --force)", archive.name)
         return False
@@ -154,6 +163,13 @@ def generate(force: bool = False) -> bool:
         log.info("당일 뉴스레터가 이미 존재하지만 강제 옵션으로 재생성합니다 (%s)", archive.name)
 
     config = _load_config()
+    # 쉬는 요일(rest_weekdays)에는 만들지 않는다. 매일 들어오는 수동 실행도 force 기본값이 true이므로 force로는
+    # 넘기지 않고, 쉬는 날에 굳이 내려는 실행만 RUN_ON_REST_DAY로 따로 밝힌다.
+    rest = rest_weekdays(config)
+    if now.weekday() in rest and not _env_flag("RUN_ON_REST_DAY"):
+        log.info("오늘(%s)은 쉬는 요일입니다 — 생성·발송하지 않습니다. 쉰 날의 기사는 다음 발행일 호에 함께 싣습니다 "
+                 "(쉬는 날에도 내려면 RUN_ON_REST_DAY=true)", now.strftime("%Y-%m-%d"))
+        return False
     # 분류에 꼭 필요한 키가 없으면 수 분 걸리는 수집을 시작하기 전에 멈춘다(어차피 분류에서 실패한다)
     missing = missing_classify_key(config)
     if missing:
@@ -162,6 +178,23 @@ def generate(force: bool = False) -> bool:
             "Actions에 이 이름으로 등록했는지, 불러 쓰는 경우 실행 파일의 secrets:에서 넘겼는지 확인하세요"
         )
     curation = curation_options(config)  # 기사 엄선 설정 — 값이 잘못됐으면 여기서(수집 전에) 설정 오류로 끝난다
+
+    # 쉬어서 내지 않은 날이 바로 앞에 있으면 그 몫까지 싣는다: 수집 범위를 하루씩 늘린다(토·일을 쉰 월요일 = 72시간).
+    # 이 값 하나를 수집·발행일 재검증·분류 지시문이 함께 따른다. 일정 검색만 원래 범위를 쓴다(오늘 날짜 기사만 찾는다).
+    base_lookback = config.get("lookback_hours", 24)
+    skipped = skipped_days(now.date(), rest, lambda day: (ARCHIVE_DIR / f"{day.isoformat()}.md").exists())
+    if skipped:
+        config["lookback_hours"] = base_lookback + 24 * skipped
+        log.info("쉬어서 내지 않은 %d일(%s ~ %s) 몫까지 싣습니다 — 수집 범위 %s시간 → %s시간",
+                 skipped, (now.date() - timedelta(days=skipped)).isoformat(),
+                 (now.date() - timedelta(days=1)).isoformat(), base_lookback, config["lookback_hours"])
+    # 수집 기간은 실행 시각에서 거꾸로 센다. 첫 월요일 호처럼 범위가 달라지는 날을 로그로 확인할 수 있게 남긴다.
+    lookback = config.get("lookback_hours", 24)
+    starts = (now - timedelta(hours=lookback)).strftime("%Y-%m-%d %H:%M")
+    log.info("수집 기간: %s ~ %s (KST, %g시간)", starts, now.strftime("%Y-%m-%d %H:%M"), lookback)
+    if now.weekday() in rest:  # RUN_ON_REST_DAY로 연 실행만 여기까지 온다
+        log.warning("쉬는 요일 수동 발행 — 이 호는 %s부터 다룹니다. 그 앞에서 마지막 발행일 호 뒤에 나온 기사는 이 호에도 "
+                    "다음 발행일 호에도 실리지 않습니다(평소 발행 시각보다 늦게 돌린 만큼 비는 구간이 생깁니다)", starts)
 
     articles = collect_all(config)
     if not articles:
@@ -207,7 +240,8 @@ def generate(force: bool = False) -> bool:
     stages.append(("2단계 중복·과거 제외", candidates))
     candidates = gemini_content_dedupe(candidates, config) + expert_posts
     stages.append(("3단계 분류 탈락", candidates))
-    recent = _recent_titles(archive.name, int(config.get("history_context_days", 2)))
+    # 쉰 날에는 발송본이 없다 — 그만큼 더 거슬러 올라가야 마지막 호들의 제목이 재보도 판단에 들어온다
+    recent = _recent_titles(archive.name, int(config.get("history_context_days", 2)) + skipped)
     classify_stats: dict = {}
     sections = classify(candidates, config, stats=classify_stats, recent_titles=recent)
     _report_classification(classify_stats)
@@ -285,7 +319,7 @@ def generate(force: bool = False) -> bool:
     _write_trace(stages)
 
     try:
-        schedules = fetch_schedules(config, now)
+        schedules = fetch_schedules({**config, "lookback_hours": base_lookback}, now)
     except Exception as e:  # 일정 섹션 실패가 뉴스레터 생성을 막지 않도록
         log.warning("오늘의 주요 일정 수집 실패 — 고정 링크만 표기: %s", e)
         schedules = []
@@ -302,8 +336,8 @@ def generate(force: bool = False) -> bool:
 
 def send() -> None:
     full_path = OUT_DIR / "newsletter.txt"
-    now = datetime.now(KST)
-    resend_archive = os.environ.get("RESEND_ARCHIVE", "").lower() in ("1", "true", "yes")
+    now = _now()
+    resend_archive = _env_flag("RESEND_ARCHIVE")
     if full_path.exists():
         full_text = full_path.read_text(encoding="utf-8")
     elif resend_archive and _archive_path(now).exists():
@@ -311,7 +345,7 @@ def send() -> None:
         log.info("기존 아카이브(%s)로 텔레그램 재발송합니다", archive.name)
         full_text = archive.read_text(encoding="utf-8")
     else:
-        log.info("발송할 산출물이 없습니다 — 스킵 (이미 발송되었거나 생성 실패)")
+        log.info("발송할 산출물이 없습니다 — 스킵 (쉬는 요일이거나, 이미 발송되었거나, 생성 실패)")
         return
 
     if not (os.environ.get("TELEGRAM_BOT_TOKEN") and os.environ.get("TELEGRAM_CHAT_ID")):

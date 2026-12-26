@@ -32,6 +32,8 @@ from datetime import datetime, timedelta, timezone
 
 from rapidfuzz import fuzz
 
+from .rest_days import coverage_period, window_days
+
 log = logging.getLogger(__name__)
 
 _BRACKET_RE = re.compile(r"[\[\(【〈<「](단독|속보|종합|영상|포토|사진|르포|인터뷰|기획|현장)[^\]\)】〉>」]*[\]\)】〉>」]")
@@ -161,6 +163,25 @@ def _priority_score(article: dict, config: dict) -> int:
     )
 
 
+# 수집 범위가 하루를 넘는 호(쉰 다음 첫 호)에서, 발행 시각이 이만큼 넘게 떨어진 기사는 1단계에서 묶지 않는다.
+# 매일 냈다면 서로 다른 호의 후보였을 기사다. 묶으면 매체 순위로 대표를 고르므로 금요일의 '영장 청구'가 일요일의
+# '영장 기각'을 흡수해 결과 기사가 사라진다(_STAGES가 막는 것과 같은 문제가 사흘치에서는 모든 사건에 생긴다).
+# 묶지 않고 남기면 2단계(latest_stage_ids)와 3단계 규칙 2('진행 단계가 가장 나중인 쪽')가 고른다.
+_SAME_ISSUE_HOURS = 24
+
+
+def _published_at(article: dict) -> datetime | None:
+    try:
+        when = datetime.fromisoformat(article.get("published") or "")
+    except (TypeError, ValueError):
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone(timedelta(hours=9)))
+
+
+def _far_apart(a: datetime | None, b: datetime | None) -> bool:
+    return a is not None and b is not None and abs(a - b) > timedelta(hours=_SAME_ISSUE_HOURS)
+
+
 def dedupe(
     articles: list[dict], config: dict, over_limit: list[dict] | None = None, merged: list[dict] | None = None
 ) -> list[dict]:
@@ -191,16 +212,20 @@ def dedupe(
     df = _document_frequency(all_tokens)
     n_docs = len(unique)
 
+    # 수집 범위가 하루 이내면 발행 시각을 보지 않는다(이전과 같은 묶음).
+    long_window = window_days(config.get("lookback_hours", 24)) > 1
     representatives: list[dict] = []
     norm_cache: list[str] = []
     tokens_cache: list[set[str]] = []
+    time_cache: list[datetime | None] = []
     cluster_sources: list[set[str]] = []
     for a, tokens in zip(unique, all_tokens):
         norm = normalize_title(a["title"])
+        when = _published_at(a) if long_window else None
         hit = next(
             (
-                i for i, (rep_norm, rep_tokens) in enumerate(zip(norm_cache, tokens_cache))
-                if _is_similar(
+                i for i, (rep_norm, rep_tokens, rep_when) in enumerate(zip(norm_cache, tokens_cache, time_cache))
+                if not _far_apart(when, rep_when) and _is_similar(
                     norm, tokens, rep_norm, rep_tokens,
                     threshold, overlap_threshold, min_shared_tokens, df, n_docs, distinctive_idf,
                     distinctive_max_df,
@@ -212,6 +237,7 @@ def dedupe(
             representatives.append(a)
             norm_cache.append(norm)
             tokens_cache.append(tokens)
+            time_cache.append(when)
             cluster_sources.append({a["source"]})
         else:
             cluster_sources[hit].add(a["source"])
@@ -279,6 +305,43 @@ def _group_order(group: list[int], articles: list[dict], latest: set[int], rank_
     )
 
 
+def _now() -> datetime:
+    return datetime.now(timezone(timedelta(hours=9)))
+
+
+def _content_filter_prompt(payload: list[dict], now: datetime, period=None) -> str:
+    """2단계 필터 지시문. period(수집 범위가 하루를 넘는 호의 (시작일, 오늘))가 없으면 이전 문구 그대로다.
+
+    쉰 다음 첫 호는 며칠 치를 한꺼번에 다룬다 — '오늘·전날보다 앞이면 과거 기사'라는 기준을 그대로 두면 그 앞 날짜에
+    처음 보도된 기사가 모두 빠지므로 실제 수집 기간으로 바꿔 준다.
+    """
+    today = now.strftime("%Y-%m-%d")
+    if period:
+        since = period[0].isoformat()
+        scope = f"이번 호의 수집 기간은 {since}부터 오늘까지다(하루를 넘는다). 다음은 이 기간에 수집된"
+        new_fact, earlier, cutoff, followup = "수집 기간에 새로 발생/발표된", "그 전에 이미", f"{since}보다", "수집 기간에 발표된"
+    else:
+        scope = "다음은 오늘 수집된"
+        new_fact, earlier, cutoff, followup = "오늘 새로 발생/발표된", "이미 며칠 전에", "오늘·전날보다", "오늘 발표된"
+    return (
+        f"오늘(KST)은 {today}이다. {scope} 국방·법무 뉴스 기사 후보 목록이다"
+        "(id, 제목, 원문 발행 시점 published(없으면 null), 본문 발췌).\n\n"
+        "[작업 1] 중복 묶기: 제목이 서로 크게 다르더라도 본문 내용상 실제로는 같은 "
+        "사건·발표·판결을 다루는 기사들을 찾아 id로 그룹화하라. 단순히 같은 주제 "
+        "범주(예: 둘 다 '특검' 관련)라는 이유만으로 묶지 말고, 같은 특정 사건을 "
+        "다루는 경우에만 묶는다. 한 묶음 안에서 사안의 진행 단계가 다르면(예: 청문보고서 채택 → 임명 재가, "
+        "구형 → 선고) 가장 나중 단계까지 담은 기사들의 id를 latest_stage_ids에 넣어라. 단계가 모두 같은 묶음은 "
+        "넣지 않는다.\n\n"
+        f"[작업 2] 과거 기사 판단: 본문 내용상 {new_fact} 사실이 아니라, "
+        f"{earlier} 일어난 사건을 새로운 진전 없이 재정리·재보도하는 기사라면 "
+        f"id를 stale_ids에 넣어라. published가 {cutoff} 앞이면 stale_ids에 넣는다. 그 밖의 판단 근거는 본문에 명시된 구체적 날짜·시점 표현"
+        "(예: '지난 O일', '앞서 O일')이지, 단순히 배경 설명으로 과거를 언급하는 "
+        f"것만으로는 과거 기사로 보지 않는다. {followup} 후속 진전·반응·분석 기사는 "
+        "과거 기사가 아니다. 애매하면 stale_ids에 넣지 말고 남겨라(과탈락 방지).\n\n"
+        f"기사 목록:\n{json.dumps(payload, ensure_ascii=False)}"
+    )
+
+
 def gemini_content_dedupe(articles: list[dict], config: dict, stats: dict | None = None) -> list[dict]:
     """2단계 필터 — Gemini로 본문 전체를 분석해 (1) 같은 사건 기사 병합, (2) 과거 기사 제외.
 
@@ -311,24 +374,8 @@ def gemini_content_dedupe(articles: list[dict], config: dict, stats: dict | None
         }
         for i, a in enumerate(articles)
     ]
-    today = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d")
-    prompt = (
-        f"오늘(KST)은 {today}이다. 다음은 오늘 수집된 국방·법무 뉴스 기사 후보 목록이다"
-        "(id, 제목, 원문 발행 시점 published(없으면 null), 본문 발췌).\n\n"
-        "[작업 1] 중복 묶기: 제목이 서로 크게 다르더라도 본문 내용상 실제로는 같은 "
-        "사건·발표·판결을 다루는 기사들을 찾아 id로 그룹화하라. 단순히 같은 주제 "
-        "범주(예: 둘 다 '특검' 관련)라는 이유만으로 묶지 말고, 같은 특정 사건을 "
-        "다루는 경우에만 묶는다. 한 묶음 안에서 사안의 진행 단계가 다르면(예: 청문보고서 채택 → 임명 재가, "
-        "구형 → 선고) 가장 나중 단계까지 담은 기사들의 id를 latest_stage_ids에 넣어라. 단계가 모두 같은 묶음은 "
-        "넣지 않는다.\n\n"
-        "[작업 2] 과거 기사 판단: 본문 내용상 오늘 새로 발생/발표된 사실이 아니라, "
-        "이미 며칠 전에 일어난 사건을 새로운 진전 없이 재정리·재보도하는 기사라면 "
-        "id를 stale_ids에 넣어라. published가 오늘·전날보다 앞이면 stale_ids에 넣는다. 그 밖의 판단 근거는 본문에 명시된 구체적 날짜·시점 표현"
-        "(예: '지난 O일', '앞서 O일')이지, 단순히 배경 설명으로 과거를 언급하는 "
-        "것만으로는 과거 기사로 보지 않는다. 오늘 발표된 후속 진전·반응·분석 기사는 "
-        "과거 기사가 아니다. 애매하면 stale_ids에 넣지 말고 남겨라(과탈락 방지).\n\n"
-        f"기사 목록:\n{json.dumps(payload, ensure_ascii=False)}"
-    )
+    now = _now()
+    prompt = _content_filter_prompt(payload, now, coverage_period(now, config.get("lookback_hours", 24)))
     schema = {
         "type": "object",
         "properties": {

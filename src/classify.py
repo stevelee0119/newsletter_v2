@@ -15,6 +15,7 @@ import anthropic
 
 from .curation import curation_options
 from .dedupe import _content_excerpt, _published_hint
+from .rest_days import coverage_period
 
 KST = timezone(timedelta(hours=9))
 
@@ -74,7 +75,7 @@ SYSTEM_PROMPT = """당신은 국방·법무 분야 일간 뉴스 브리핑의 �
    지역 단신(지역 경찰서 체포·지자체 행사·부대 봉사활동. 단, 군부대·군사기지의 법적 분쟁이나 병영 부조리를 다룬
    지역 언론 보도는 단신이 아니므로 남긴다), 해외 일반 사건(국제법·안보와 무관한 외국 법원·범죄),
    연말 결산·회고·연표형 기사("[2026 결산]" 등), 영상 클립 모음, 북한 선전 매체 전재.
-4. 과거 기사 탈락: published(원문 발행 시점, 있으면)가 오늘(KST)·전날이 아니면 탈락시킨다.
+4. 과거 기사 탈락: {stale}
    published가 없으면 content(본문 발췌)에 오늘이 아닌 명확한 과거 날짜가 사건
    발생 시점으로 명시되어 있고, 그 사건에 대한 새로운 진전·반응·후속 내용
    없이 단순 재정리·재보도라면 탈락시킨다. 단순 배경 설명으로 과거를 언급하는
@@ -133,11 +134,23 @@ def _assemble(result: dict, candidates: list[dict], limits: dict) -> dict[str, l
     return sections
 
 
-def _articles_message(candidates: list[dict], recent_titles: list[str] | None = None) -> str:
+def _now() -> datetime:
+    return datetime.now(KST)
+
+
+def _period(config: dict):
+    """수집 범위(lookback_hours)가 하루를 넘으면 (시작일, 오늘), 아니면 None — 지시문의 과거 기사 기준에 쓴다."""
+    return coverage_period(_now(), config.get("lookback_hours", 24))
+
+
+def _articles_message(candidates: list[dict], recent_titles: list[str] | None = None, period=None) -> str:
     """LLM 입력 본문 — 오늘 날짜(KST)를 앞에 붙여 '오늘이 아닌 과거' 판단의 기준을 주고,
-    최근 발송본 제목(recently_sent)을 함께 넘겨 새 진전 없는 재보도를 빼게 한다(규칙 5)."""
-    today = datetime.now(KST).strftime("%Y-%m-%d")
+    최근 발송본 제목(recently_sent)을 함께 넘겨 새 진전 없는 재보도를 빼게 한다(규칙 5).
+    period(수집 범위가 하루를 넘는 호)가 있으면 그 기간도 적는다."""
+    today = _now().strftime("%Y-%m-%d")
     head = f"오늘(KST): {today}\n"
+    if period:
+        head += f"수집 기간(KST): {period[0].isoformat()} ~ {period[1].isoformat()}\n"
     if recent_titles:
         head += "recently_sent(최근 발송본에 이미 실린 기사 제목):\n" + json.dumps(recent_titles, ensure_ascii=False) + "\n"
     return head + "기사 목록:\n" + json.dumps(_payload(candidates), ensure_ascii=False)
@@ -200,8 +213,27 @@ def _limits_rule(limits: dict, curation: dict | None = None) -> str:
             "수와 관계없이 모두 싣고, 통과하지 못한 기사는 섹션이 비더라도 싣지 않는다. 상한이 없어도 " + _SAME_EVENT_CHECK)
 
 
-def _system(limits: dict, curation: dict | None = None) -> str:
-    return SYSTEM_PROMPT.format(section_desc=SECTION_DESC, limits=_limits_rule(limits, curation))
+_STALE_RULE = "published(원문 발행 시점, 있으면)가 오늘(KST)·전날이 아니면 탈락시킨다."
+
+
+def _stale_rule(period=None) -> str:
+    """규칙 4의 첫 문장. 수집 범위가 하루를 넘는 호(쉰 다음 첫 호)에서는 '오늘·전날' 대신 실제 수집 기간을 기준으로 준다.
+
+    그대로 두면 월요일 호에서 금·토요일에 처음 보도된 기사가 과거 기사로 빠진다. 또 규칙 6이 선호하는 '오늘 선고' 같은
+    예고 기사는 며칠 치를 한꺼번에 다룰 때 이미 지난 일정일 수 있어, 그 경우 선호하지 않게 한다.
+    """
+    if not period:
+        return _STALE_RULE
+    start, today = period
+    return (f"published(원문 발행 시점, 있으면)가 {start.isoformat()}부터 오늘(KST, {today.isoformat()})까지의 기간 밖이면 "
+            "탈락시킨다. 이번 호의 수집 기간은 하루를 넘는다 — 이 기간에 처음 보도된 사실은 며칠 전 일이어도 과거 기사가 아니며, "
+            "이 규칙에서 '오늘'은 이 기간 전체를 뜻한다. 다만 이 기간 중 이미 지난 날짜의 일정을 미리 알리는 예고 기사"
+            "(예: 사흘 전의 \"오늘 선고\")는 규칙 6의 선호 대상이 아니다 — 그 결과를 다룬 기사가 있으면 결과 기사를 싣는다.")
+
+
+def _system(limits: dict, curation: dict | None = None, period=None) -> str:
+    return SYSTEM_PROMPT.format(section_desc=SECTION_DESC, limits=_limits_rule(limits, curation),
+                                stale=_stale_rule(period))
 
 
 def classify(
@@ -284,12 +316,12 @@ class _GeminiResponseError(RuntimeError):
 
 
 def _gemini_call(client, model: str, level: str, candidates: list[dict], limits: dict, recent_titles=None,
-                 curation: dict | None = None):
+                 curation: dict | None = None, period=None):
     response = client.models.generate_content(
         model=model,
-        contents=_articles_message(candidates, recent_titles),
+        contents=_articles_message(candidates, recent_titles, period),
         config={
-            "system_instruction": _system(limits, curation),
+            "system_instruction": _system(limits, curation, period),
             "response_mime_type": "application/json",
             "response_json_schema": _schema(),
             "thinking_config": {"thinking_level": level},
@@ -327,6 +359,7 @@ def _classify_gemini(
 
     limits = config.get("section_limits") or {}
     curation = curation_options(config)
+    period = _period(config)
     model = config.get("gemini_classify_model", "gemini-4-neon")
     level = str(config.get("gemini_classify_thinking_level") or "MEDIUM").upper()
     started = time.monotonic()
@@ -337,7 +370,8 @@ def _classify_gemini(
     delay = float(config.get("gemini_classify_retry_delay", 15))
     for attempt in range(1, attempts + 1):
         try:
-            response, result = _gemini_call(client, model, level, candidates, limits, recent_titles, curation)
+            response, result = _gemini_call(client, model, level, candidates, limits, recent_titles, curation,
+                                            period)
             break
         except Exception as e:
             # 같은 모델로만 다시 시도한다(다른 모델로 대체하지 않음). 영구 오류(인증·요청 형식)는 바로 낸다.
@@ -454,16 +488,17 @@ def _classify_claude(
     if effort:
         output_config["effort"] = effort
 
+    period = _period(config)
     # API 호출 공통 파라미터 구성
     call_kwargs = {
         "model": config.get("model", "claude-haiku-4-5"),
         "max_tokens": int(config.get("classify_max_tokens") or 8000),
-        "system": _system(limits, curation_options(config)),
+        "system": _system(limits, curation_options(config), period),
         "output_config": output_config,
         "messages": [
             {
                 "role": "user",
-                "content": _articles_message(candidates, recent_titles),
+                "content": _articles_message(candidates, recent_titles, period),
             }
         ],
     }
