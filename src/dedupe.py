@@ -49,6 +49,11 @@ def normalize_title(title: str) -> str:
     return re.sub(r"\s+", " ", t).strip().lower()
 
 
+# 연도·월은 같은 사건의 근거가 아니다. 두 제목이 겹치는 어절을 셀 때 뺀다 — '2026년 10대 법조 뉴스'와 '2026년 10대
+# 판결·결정'이 '2026년' 때문에 한 건으로 묶였다(2026-12-30). '35년 만에' 같은 기간은 사건의 내용이라 그대로 센다.
+_CALENDAR_RE = re.compile(r"(19|20)\d{2}년|\d{1,2}월")
+
+
 def _significant_tokens(norm_title: str) -> set[str]:
     """2글자 이상 어절만 추출 (조사·단음절 어미 등 노이즈 제거)."""
     return {w for w in norm_title.split() if len(w) >= 2}
@@ -104,7 +109,7 @@ def _is_similar(
         return True
     if not tokens_a or not tokens_b:
         return False
-    shared = tokens_a & tokens_b
+    shared = {t for t in tokens_a & tokens_b if not _CALENDAR_RE.fullmatch(t)}
     if len(shared) >= min_shared_tokens:
         overlap = len(shared) / min(len(tokens_a), len(tokens_b)) * 100
         if overlap >= overlap_threshold:
@@ -255,10 +260,15 @@ def dedupe(
     )
 
     # 3) 카테고리별 후보 상한 적용 (대표 기사가 최종 배정된 category 기준, 보도 매체 수 많은 순)
+    # 상한 예외 매체는 늘 통과시키고 자리 수에도 넣지 않는다 — 단독 기획·해설이 많은 전문지는 보도 매체 수가 1이라 순위로는 늘 밀린다
     limits = config.get("candidate_limits") or {}
+    exempt = set(config.get("candidate_limit_exempt_media") or [])
     counts: dict[str, int] = {}
     capped: list[dict] = []
     for a in ordered:
+        if a["source"] in exempt:
+            capped.append(a)
+            continue
         cat = a["category"]
         limit = limits.get(cat, 999)
         if counts.get(cat, 0) < limit:

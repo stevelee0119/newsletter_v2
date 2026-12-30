@@ -238,9 +238,14 @@ keywords:
 candidate_limits:
   special_counsel: 55
   defense: 320  # 2026-12-22: 175 → 320. 매체 1곳만 보도한 군 관련 조간 기사가 상한에서 잘림
-  law: 220
+  law: 400  # 2026-12-30: 220 → 400. 사용자 완성본에만 있던 법조 기사가 상한에서 잘림(검사 증거 사용·공소청 직접수사 종료 등)
   rulings: 75
   commentary: 25
+
+# 위 상한을 적용하지 않는 매체(2026-12-30 사용자 지시) — 늘 다음 단계로 넘기고 다른 매체의 자리도 쓰지 않는다.
+# 법률신문은 단독 기획·해설이 많아 보도 매체 수가 1인 기사가 대부분이다: 12-30 수집분 59건 중 41건이 상한에서 잘렸다.
+# 비워 두면 모든 매체에 상한을 적용한다.
+candidate_limit_exempt_media: [법률신문]
 
 # 후보 상한 적용 순서 = 보도 매체 수 + 단독 3 + 제목의 분야 어휘 수(최대 3) + 보조 매체 2.
 # 분야 어휘는 위 keywords와 아래 목록이다.
@@ -331,7 +336,8 @@ coverage_audit:
   max_additions: 20
 
 # 섹션 안 고정 링크(2026-12-22 사용자 지시) — position은 섹션 안 순번(기사가 모자라면 맨 끝).
-# 그만 실으려면 항목을 지우거나 until: "YYYY-MM-DD"(그날까지 실음)를 넣는다.
+# 그만 실으려면 항목을 지우거나 until: "YYYY-MM-DD"(그날까지 실음)를 넣는다. position을 빼면 섹션 맨 끝에 싣는다.
+# 제목에 {today}를 쓰면 발행일('12. 30.')로 바뀐다. 이 저장소의 매일 발송은 config.operating.yaml의 목록을 대신 쓴다.
 pinned_links:
   - section: law_judiciary
     position: 4
@@ -390,6 +396,8 @@ media_rank:
   - 데일리안
   - 아이뉴스24
   - 매일신문
+  - 시대신문  # 2026-12-30 추가 — 사용자 완성본에 실린 매체(아래 로이슈도 같음)
+  - 로이슈
 
 # 구글 뉴스 RSS의 <source> 표기 → media_rank 표준 이름 (같은 매체의 다른 표기)
 media_aliases:
@@ -457,6 +465,8 @@ media_domains:
   데일리안: [dailian.co.kr]
   아이뉴스24: [inews24.com]
   매일신문: [imaeil.com]
+  시대신문: [sidae.com]
+  로이슈: [lawissue.co.kr]
   인천일보: [incheonilbo.com]
   경기일보: [kyeonggi.com]
   강원일보: [kwnews.co.kr]
