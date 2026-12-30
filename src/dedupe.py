@@ -278,6 +278,13 @@ CONTENT_EXCERPT_CHARS = 500  # Gemini/Claude에 넘길 본문 발췌 길이(비�
 # 국내 뉴스 작성 관행(역피라미드 구조)상 500자로도 중복·과거 기사 판단에 충분한 신호가 됨)
 
 
+# 2단계 필터의 출력 한도(사고 + 답변). Gemini 4 계열은 적지 않으면 65,536토큰에서 끊긴다 — 후보 650건 안팎에서 이미
+# 5만2천~6만1천을 썼고, 672건이던 2026-12-23호는 빈 응답이 와 2단계가 건너뛰어졌다. 65,536보다 크게 적으면 라이브러리가
+# 끊긴 응답을 이어 받는다. 쓴 만큼만 과금된다. 이전 세대 모델은 이 한도가 확인되지 않아 보내지 않는다.
+_STAGE2_MAX_OUTPUT_TOKENS = 131_072
+_LONG_OUTPUT_MODELS = ("gemini-4-", "gemini-helium")
+
+
 def _content_excerpt(article: dict) -> str:
     """본문 전체(full_text)가 있으면 그걸, 없으면 RSS 요약(description)을 발췌."""
     text = article.get("full_text") or article.get("description") or ""
@@ -389,13 +396,16 @@ def gemini_content_dedupe(articles: list[dict], config: dict, stats: dict | None
         "required": ["duplicate_groups", "latest_stage_ids", "stale_ids"],
     }
     model = config.get("gemini_model", "gemini-3.5-flash")
+    request = {"response_mime_type": "application/json", "response_json_schema": schema}
+    if model.startswith(_LONG_OUTPUT_MODELS):
+        request["max_output_tokens"] = _STAGE2_MAX_OUTPUT_TOKENS
     started = time.monotonic()
     try:
         client = genai.Client(api_key=api_key)
         response = client.models.generate_content(
             model=model,
             contents=prompt,
-            config={"response_mime_type": "application/json", "response_json_schema": schema},
+            config=request,
         )
         result = json.loads(response.text)
     except Exception as e:
