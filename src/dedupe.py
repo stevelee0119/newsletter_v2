@@ -49,6 +49,11 @@ def normalize_title(title: str) -> str:
     return re.sub(r"\s+", " ", t).strip().lower()
 
 
+# 연도·월은 같은 사건의 근거가 아니다. 두 제목이 겹치는 어절을 셀 때 뺀다 — '2026년 10대 법조 뉴스'와 '2026년 10대
+# 판결·결정'이 '2026년' 때문에 한 건으로 묶였다(2026-12-30). '35년 만에' 같은 기간은 사건의 내용이라 그대로 센다.
+_CALENDAR_RE = re.compile(r"(19|20)\d{2}년|\d{1,2}월")
+
+
 def _significant_tokens(norm_title: str) -> set[str]:
     """2글자 이상 어절만 추출 (조사·단음절 어미 등 노이즈 제거)."""
     return {w for w in norm_title.split() if len(w) >= 2}
@@ -104,7 +109,7 @@ def _is_similar(
         return True
     if not tokens_a or not tokens_b:
         return False
-    shared = tokens_a & tokens_b
+    shared = {t for t in tokens_a & tokens_b if not _CALENDAR_RE.fullmatch(t)}
     if len(shared) >= min_shared_tokens:
         overlap = len(shared) / min(len(tokens_a), len(tokens_b)) * 100
         if overlap >= overlap_threshold:
@@ -255,10 +260,15 @@ def dedupe(
     )
 
     # 3) 카테고리별 후보 상한 적용 (대표 기사가 최종 배정된 category 기준, 보도 매체 수 많은 순)
+    # 상한 예외 매체는 늘 통과시키고 자리 수에도 넣지 않는다 — 단독 기획·해설이 많은 전문지는 보도 매체 수가 1이라 순위로는 늘 밀린다
     limits = config.get("candidate_limits") or {}
+    exempt = set(config.get("candidate_limit_exempt_media") or [])
     counts: dict[str, int] = {}
     capped: list[dict] = []
     for a in ordered:
+        if a["source"] in exempt:
+            capped.append(a)
+            continue
         cat = a["category"]
         limit = limits.get(cat, 999)
         if counts.get(cat, 0) < limit:
@@ -276,6 +286,13 @@ def dedupe(
 
 CONTENT_EXCERPT_CHARS = 500  # Gemini/Claude에 넘길 본문 발췌 길이(비용 통제 — 기사 서두에 핵심 정보가 몰려있는
 # 국내 뉴스 작성 관행(역피라미드 구조)상 500자로도 중복·과거 기사 판단에 충분한 신호가 됨)
+
+
+# 2단계 필터의 출력 한도(사고 + 답변). Gemini 4 계열은 적지 않으면 65,536토큰에서 끊긴다 — 후보 650건 안팎에서 이미
+# 5만2천~6만1천을 썼고, 672건이던 2026-12-23호는 빈 응답이 와 2단계가 건너뛰어졌다. 65,536보다 크게 적으면 라이브러리가
+# 끊긴 응답을 이어 받는다. 쓴 만큼만 과금된다. 이전 세대 모델은 이 한도가 확인되지 않아 보내지 않는다.
+_STAGE2_MAX_OUTPUT_TOKENS = 131_072
+_LONG_OUTPUT_MODELS = ("gemini-4-", "gemini-helium")
 
 
 def _content_excerpt(article: dict) -> str:
@@ -389,13 +406,16 @@ def gemini_content_dedupe(articles: list[dict], config: dict, stats: dict | None
         "required": ["duplicate_groups", "latest_stage_ids", "stale_ids"],
     }
     model = config.get("gemini_model", "gemini-3.5-flash")
+    request = {"response_mime_type": "application/json", "response_json_schema": schema}
+    if model.startswith(_LONG_OUTPUT_MODELS):
+        request["max_output_tokens"] = _STAGE2_MAX_OUTPUT_TOKENS
     started = time.monotonic()
     try:
         client = genai.Client(api_key=api_key)
         response = client.models.generate_content(
             model=model,
             contents=prompt,
-            config={"response_mime_type": "application/json", "response_json_schema": schema},
+            config=request,
         )
         result = json.loads(response.text)
     except Exception as e:

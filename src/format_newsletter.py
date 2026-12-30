@@ -35,12 +35,16 @@ def _bullets(articles: list[dict], config: dict | None = None) -> list[str]:
 
 
 def _with_pinned(key: str, articles: list[dict], config: dict, now: datetime) -> list[dict]:
-    """config pinned_links 중 이 섹션 항목을 지정 순번(position, 1부터)에 끼운다. until(YYYY-MM-DD)이 지나면 싣지 않는다."""
+    """config pinned_links 중 이 섹션 항목을 지정 순번(position, 1부터. 없으면 맨 끝)에 끼운다.
+
+    until(YYYY-MM-DD)이 지나면 싣지 않는다. 제목의 {today}는 발행일('12. 30.')로 바꾼다.
+    """
     out = list(articles)
     for p in config.get("pinned_links") or []:
         if p["section"] != key or (p.get("until") and now.strftime("%Y-%m-%d") > str(p["until"])):
             continue
-        item = {"title": p["title"], "link": p["url"], "marker": p.get("marker", "✅")}
+        title = p["title"].replace("{today}", f"{now.month}. {now.day}.")
+        item = {"title": title, "link": p["url"], "marker": p.get("marker", "✅")}
         out.insert(max(0, int(p.get("position", len(out) + 1)) - 1), item)
     return out
 

@@ -36,7 +36,7 @@
 
 **알아 둘 점**
 
-- 비용은 각자 부담입니다. Gemini 비용은 [README 비용 절](README.md#비용)을 보세요(가장 최근 추정: 실행당 약 $1.3 안팎, 이후 후보 확대로 더 늘 수 있음).
+- 비용은 각자 부담입니다. Gemini 비용은 [README 비용 절](README.md#비용)을 보세요(가장 최근 추정: 기본 설정 실행당 약 $2.4 안팎, 후보 수에 따라 달라짐).
 - 등록한 키는 매 실행마다 이 저장소(`stevelee0119/newsletter_v2`)에서 내려받은 프로그램에 전달됩니다. 운영자를 신뢰하는 구조입니다. 버전을 고정하면 이 저장소의 코드가 바뀌어도 따라가지 않지만, 키는 그때 설치되는 파이썬 의존성도 볼 수 있다는 점은 그대로입니다.
 - 운영자가 새 선택 연동을 추가하면, 그것을 쓰려는 경우 실행 파일의 `secrets:`에 한 줄을 더해야 합니다(더하지 않으면 그 단계만 건너뜁니다).
 
@@ -159,7 +159,7 @@
 
 - **키워드/섹션 분량/언론사 순위**: `config.yaml`
 - **실을 매체**: `major_media_only: true`면 `media_rank`에 있는 매체만 수집합니다. 매체를 더하려면 `media_rank`에 이름을 넣고, 구글 출처 표기가 다르면 `media_aliases`에, 네이버 결과까지 받으려면 `media_domains`에 도메인을 넣습니다. 실행 로그의 `주요 매체 외 기사 제외: … (상위: …)` 줄에서 빠진 매체를 확인할 수 있습니다
-- **판사회의 캘린더 고정 해제**: `config.yaml`의 `pinned_links`에서 항목을 지우거나 `until: "YYYY-MM-DD"`(그날까지 실음)를 넣습니다
+- **고정 링크 변경·해제**: 이 저장소의 매일 발송분은 `config.operating.yaml`의 `pinned_links`(특검 관련 군인 재판현황)를 씁니다. 불러 쓰는 실행의 기본값은 `config.yaml`의 판사회의 캘린더입니다. 항목을 지우거나 `until: "YYYY-MM-DD"`(그날까지 실음)를 넣습니다
 - **국방일보 기준·주제 점검**: `fallback_media.min_defense`(보충 기준 건수), `coverage_audit.max_additions`(보탤 최대 기사 수)
 - **지역지·해외 블로그**: 군 관련 기사만 받을 지역지는 `supplement_media`(+`media_domains`), 해외 국제법 블로그는 `expert_feeds`에 더합니다
 - **기사가 왜 빠졌는지 확인**: GitHub Actions 실행 화면의 아티팩트 `selection-trace`를 내려받아 `trace.json`에서 제목을 찾으면 `stage`에 도달 단계(후보 상한 초과·2단계 중복·과거 제외·3단계 분류 탈락·수록 등)가 나옵니다. 파일에 없으면 매체 제외 또는 미수집, 국방일보 보충분입니다
@@ -172,7 +172,7 @@
 - **당일분 재발송**: 수동 `Run workflow`에서 `force=false`, `resend=true`로 실행하면 기존 당일 아카이브를 텔레그램으로 다시 보냄
 - **모델**: 이 저장소 매일 발송의 3단계 분류는 `config.operating.yaml`의 `classify_provider`(`anthropic`)·`model`(`claude-opus-5-6`)·`classify_thinking`·`classify_effort`·`classify_max_tokens`로 정합니다(실측한 조건과 같아야 하며 시험이 확인합니다 — 값을 바꾸면 `tests/test_operating_config.py`가 실패합니다). 기본값(불러 쓰는 실행·Claude 실패 시 대체 경로)은 `config.yaml`의 `classify_provider`(`gemini`)·`gemini_classify_model`(`gemini-4-neon`)·`gemini_classify_thinking_level`(`MEDIUM`), 2단계는 `gemini_model`. Neon으로 되돌리는 방법은 §3
 - **중복 판단 민감도**: `config.yaml`의 `dedupe_threshold` / `dedupe_overlap_threshold` / `dedupe_distinctive_idf`·`dedupe_distinctive_max_df`(0 = 드문 단어 신호 끔 — 큰 배치에서 오병합이 많아 꺼 둠)
-- **후보 규모(비용)**: `candidate_limits`(합계 약 695). 줄이면 비용이 줄고 수작업본 재현율도 떨어집니다(PRD §3.3 실측)
+- **후보 규모(비용)**: `candidate_limits`(합계 약 875)와 상한을 적용하지 않는 매체 `candidate_limit_exempt_media`(법률신문). 줄이면 비용이 줄고 수작업본 재현율도 떨어집니다(PRD §3.3 실측)
 - **발송본 분량(기사 엄선)**: 이 저장소의 매일 발송은 `config.operating.yaml`의 `curation`으로 분량을 조절합니다(2026-12-25). `total_limit`(현재 60)이 뉴스 섹션 총 기사 수 상한이고, `enabled: false`로 하면 이전처럼 기준을 통과한 기사를 모두 싣습니다. 상한 때문에 빠진 기사는 실행 로그의 `총량 상한 제외 […]` 줄과 `out/trace.json`에서 확인할 수 있습니다. 주제 누락 점검이 보태는 기사 수는 같은 파일의 `coverage_audit.max_additions`(현재 5)입니다 — 이 키를 고칠 때는 `enabled`·`max_pool`도 함께 적어야 합니다(최상위 키는 통째로 덮어쓰입니다). 불러 쓰는 저장소는 자기 `config.yaml`에 `curation: {enabled: true, total_limit: 60}`처럼 적어 켭니다(`total_limit`을 적지 않으면 60, `0`이면 상한 없음)
 
 ## 7. 로컬 테스트

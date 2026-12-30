@@ -38,7 +38,7 @@ COVER_ALT = "국방·법무 주요 뉴스 브리핑 표지"
 _ISSUE_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.md$")
 _SECTION_HEADERS = tuple(f"{n} " for n in ("1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣"))
 _SUBHEADING_RE = re.compile(r"^\[([^\[\]]+)\]$")
-_BULLET_PREFIXES = ("• ", "✔️ ", "✅ ")
+_BULLET_PREFIXES = ("• ", "✔️ ", "✅ ", "⭐ ")
 _INLINE_LINK_RE = re.compile(r"^(•\s+.+?\s+:\s+)(https?://\S+)\s*$")
 _TRAILING_MEDIA_RE = re.compile(r"^(.*?)(\([^()]{1,20}\))$")
 
@@ -179,7 +179,7 @@ def parse_issue(date_str: str, raw_text: str) -> Issue:
                         title_text = m.group(1).strip()
                         media_html = f' <span class="media">{html.escape(m.group(2))}</span>'
 
-                marker_cls = "marker-pin" if marker in ("✔️", "✅") else "marker-dot"
+                marker_cls = "marker-pin" if marker in ("✔️", "✅", "⭐") else "marker-dot"
                 emit(
                     f'<li class="news-item">'
                     f'<span class="{marker_cls}">{html.escape(marker)}</span> '
