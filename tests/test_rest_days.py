@@ -1,9 +1,9 @@
-"""쉬는 요일과 그에 따른 수집 범위 계산(src/rest_days.py)."""
+"""쉬는 요일·날짜와 그에 따른 수집 범위 계산(src/rest_days.py)."""
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from src.rest_days import coverage_period, rest_weekdays, skipped_days, window_days
+from src.rest_days import coverage_period, is_rest_day, rest_dates, rest_weekdays, skipped_days, window_days
 
 KST = timezone(timedelta(hours=9))
 WEEKEND = frozenset({5, 6})
@@ -73,3 +73,36 @@ def test_longer_window_gives_start_and_today_in_kst():
     assert coverage_period(now, 72) == (FRI, MON)
     # UTC로 받은 시각도 KST 날짜로 센다 (UTC 12-27 21:20 = KST 12-28 06:20)
     assert coverage_period(datetime(2026, 12, 27, 21, 20, tzinfo=timezone.utc), 72) == (FRI, MON)
+
+
+NEW_YEAR = date(2027, 1, 1)  # 금요일
+JAN_MON = date(2027, 1, 4)
+
+
+def test_no_date_setting_means_no_rest_dates():
+    assert rest_dates({}) == frozenset()
+    assert rest_dates({"rest_dates": []}) == frozenset()
+
+
+def test_rest_dates_accept_strings_and_yaml_dates():
+    # YAML에서 따옴표 없는 날짜는 date 객체로 읽힌다 — 두 형태 모두 받는다.
+    assert rest_dates({"rest_dates": ["2027-01-01", date(2027, 5, 5)]}) == frozenset({NEW_YEAR, date(2027, 5, 5)})
+
+
+@pytest.mark.parametrize("bad", ["2027-01-01", 20270101, ["2027/01/01"], ["2027-13-01"], [20270101], [None],
+                                 [datetime(2027, 1, 1, tzinfo=KST)]])
+def test_malformed_rest_dates_are_a_config_error(bad):
+    with pytest.raises(RuntimeError, match="rest_dates"):
+        rest_dates({"rest_dates": bad})
+
+
+def test_new_year_is_a_rest_day_by_date_not_weekday():
+    assert NEW_YEAR.weekday() == 4  # 금요일 — 주말 설정만으로는 쉬지 않는다
+    assert is_rest_day(NEW_YEAR, WEEKEND, frozenset({NEW_YEAR}))
+    assert not is_rest_day(NEW_YEAR, WEEKEND)
+
+
+def test_monday_after_new_year_and_weekend_follows_three_skipped_days():
+    assert skipped_days(JAN_MON, WEEKEND, dates=frozenset({NEW_YEAR})) == 3
+    # 신정에 실제로 낸 호가 있으면 그날까지는 이미 다뤘다 — 주말 몫만 합친다.
+    assert skipped_days(JAN_MON, WEEKEND, lambda d: d == NEW_YEAR, frozenset({NEW_YEAR})) == 2

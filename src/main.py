@@ -35,7 +35,7 @@ from .dynamic import expand as expand_dynamic
 from .deliver import send_telegram
 from .expert_feeds import fetch_expert_posts, one_per_feed
 from .format_newsletter import format_newsletter
-from .rest_days import rest_weekdays, skipped_days
+from .rest_days import is_rest_day, rest_dates, rest_weekdays, skipped_days
 from .schedules import fetch_schedules
 from .settings import load_config, read_operating, read_override, resolve_paths
 
@@ -163,11 +163,12 @@ def generate(force: bool = False) -> bool:
         log.info("당일 뉴스레터가 이미 존재하지만 강제 옵션으로 재생성합니다 (%s)", archive.name)
 
     config = _load_config()
-    # 쉬는 요일(rest_weekdays)에는 만들지 않는다. 매일 들어오는 수동 실행도 force 기본값이 true이므로 force로는
-    # 넘기지 않고, 쉬는 날에 굳이 내려는 실행만 RUN_ON_REST_DAY로 따로 밝힌다.
+    # 쉬는 요일(rest_weekdays)과 쉬는 날짜(rest_dates)에는 만들지 않는다. 매일 들어오는 수동 실행도 force
+    # 기본값이 true이므로 force로는 넘기지 않고, 쉬는 날에 굳이 내려는 실행만 RUN_ON_REST_DAY로 따로 밝힌다.
     rest = rest_weekdays(config)
-    if now.weekday() in rest and not _env_flag("RUN_ON_REST_DAY"):
-        log.info("오늘(%s)은 쉬는 요일입니다 — 생성·발송하지 않습니다. 쉰 날의 기사는 다음 발행일 호에 함께 싣습니다 "
+    rest_on = rest_dates(config)
+    if is_rest_day(now.date(), rest, rest_on) and not _env_flag("RUN_ON_REST_DAY"):
+        log.info("오늘(%s)은 쉬는 날입니다 — 생성·발송하지 않습니다. 쉰 날의 기사는 다음 발행일 호에 함께 싣습니다 "
                  "(쉬는 날에도 내려면 RUN_ON_REST_DAY=true)", now.strftime("%Y-%m-%d"))
         return False
     # 분류에 꼭 필요한 키가 없으면 수 분 걸리는 수집을 시작하기 전에 멈춘다(어차피 분류에서 실패한다)
@@ -182,7 +183,7 @@ def generate(force: bool = False) -> bool:
     # 쉬어서 내지 않은 날이 바로 앞에 있으면 그 몫까지 싣는다: 수집 범위를 하루씩 늘린다(토·일을 쉰 월요일 = 72시간).
     # 이 값 하나를 수집·발행일 재검증·분류 지시문이 함께 따른다. 일정 검색만 원래 범위를 쓴다(오늘 날짜 기사만 찾는다).
     base_lookback = config.get("lookback_hours", 24)
-    skipped = skipped_days(now.date(), rest, lambda day: (ARCHIVE_DIR / f"{day.isoformat()}.md").exists())
+    skipped = skipped_days(now.date(), rest, lambda day: (ARCHIVE_DIR / f"{day.isoformat()}.md").exists(), rest_on)
     if skipped:
         config["lookback_hours"] = base_lookback + 24 * skipped
         log.info("쉬어서 내지 않은 %d일(%s ~ %s) 몫까지 싣습니다 — 수집 범위 %s시간 → %s시간",
@@ -192,8 +193,8 @@ def generate(force: bool = False) -> bool:
     lookback = config.get("lookback_hours", 24)
     starts = (now - timedelta(hours=lookback)).strftime("%Y-%m-%d %H:%M")
     log.info("수집 기간: %s ~ %s (KST, %g시간)", starts, now.strftime("%Y-%m-%d %H:%M"), lookback)
-    if now.weekday() in rest:  # RUN_ON_REST_DAY로 연 실행만 여기까지 온다
-        log.warning("쉬는 요일 수동 발행 — 이 호는 %s부터 다룹니다. 그 앞에서 마지막 발행일 호 뒤에 나온 기사는 이 호에도 "
+    if is_rest_day(now.date(), rest, rest_on):  # RUN_ON_REST_DAY로 연 실행만 여기까지 온다
+        log.warning("쉬는 날 수동 발행 — 이 호는 %s부터 다룹니다. 그 앞에서 마지막 발행일 호 뒤에 나온 기사는 이 호에도 "
                     "다음 발행일 호에도 실리지 않습니다(평소 발행 시각보다 늦게 돌린 만큼 비는 구간이 생깁니다)", starts)
 
     articles = collect_all(config)

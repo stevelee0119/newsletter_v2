@@ -197,21 +197,22 @@ GitHub Actions `schedule` 이벤트는 `workflow_dispatch`(API 직접 트리거,
    방식이 검토됐으나(`schedule` 큐를 완전히 우회) 외부 서비스 의존성 추가가 필요해 미적용 — 현재는
    단순 단일 스케줄 유지
 5. (2026-12-26 확인) 실행 기록(12-19~25)상 정시 실행은 매일 21:30 UTC경 `workflow_dispatch`로 들어오고, `schedule` 이벤트는
-   네 시간쯤 늦게 와 당일분이 있어 건너뛴다. 그래서 쉬는 요일은 cron에서 빼지 않고 프로그램이 판단한다(§3.9) — cron만 고치면
+   네 시간쯤 늦게 와 당일분이 있어 건너뛴다. 그래서 쉬는 날은 cron에서 빼지 않고 프로그램이 판단한다(§3.9) — cron만 고치면
    수동 실행으로 들어오는 주말 실행을 막지 못한다
 
-### 3.9 쉬는 요일과 쉰 다음 첫 호 (`rest_weekdays`, `src/rest_days.py`, 2026-12-26 사용자 지시)
+### 3.9 쉬는 요일·날짜와 쉰 다음 첫 호 (`rest_weekdays`·`rest_dates`, `src/rest_days.py`, 2026-12-26·27 사용자 지시)
 사용자 지시: 한국 기준 토·일요일에는 뉴스레터를 내지 않고, 쉰 다음 첫 평일(월요일) 호가 쉰 날에 냈다면 다뤘을 범위까지 —
-금요일 07시경부터 월요일 07시경까지 — 정리한다.
+금요일 07시경부터 월요일 07시경까지 — 정리한다. 2027년 신정(1월 1일, 금요일)에도 쉬고, 1월 4일 월요일 호가
+12월 31일 아침부터 1월 4일 아침까지(96시간) 정리한다.
 
-- **설정**: 최상위 키 `rest_weekdays`(0=월 … 6=일의 정수 목록). 기본 `[]`(매일 발행 — 불러 쓰는 실행은 이전과 같다), 이 저장소 운영은 `[5, 6]`(`config.operating.yaml`). 목록이 아니거나 0~6 밖의 값, 모든 요일을 지정한 값은 수집 전에 오류로 끝낸다.
-- **쉬는 날**: 실행 시각의 KST 요일이 목록에 있으면 `generate()`가 수집 전에 끝낸다(산출물이 없어 커밋·발송 단계도 건너뛰고 워크플로는 성공으로 끝난다). `force`로도 만들지 않는다 — 매일의 정시 실행이 `workflow_dispatch`(force 기본값 `true`)로 들어오기 때문이다(§3.8의 5). 그날 꼭 내야 하면 env `RUN_ON_REST_DAY=true`(`newsletter.yml` 수동 실행 입력 `run_on_rest_day`)로만 연다. `run.yml`에는 이 입력을 두지 않는다(공개 입력은 v1 약속 — 불러 쓰는 쪽은 설정을 잠시 바꿔서 낸다).
-- **쉰 다음 첫 호**: 오늘 바로 앞에 이어진 쉬는 날 가운데 발송본(`newsletters/YYYY-MM-DD.md`)이 없는 날 수 `n`(최대 6)을 세어, 이번 실행에서만 `lookback_hours`를 `설정값 + 24×n`으로 넓힌다(월요일 = 72시간: 금 06:20경 ~ 월 06:20경). 쉬는 날에 `run_on_rest_day`로 냈다면 그날은 세지 않는다. 다만 수집 기간은 실행 시각에서 거꾸로 세므로, 평소 발행 시각보다 늦게 낸 만큼 어느 호에도 실리지 않는 구간이 생긴다(예: 일요일 15시에 내면 그 호는 금 15시부터 다루고 월요일 호는 일 06:20경부터 다뤄, 금 06:20~15:00이 빈다). 그런 실행은 로그에 `쉬는 요일 수동 발행 — …` 경고를 남긴다. 평일의 늦은 수동 실행에도 같은 성질이 있다(이전부터의 동작).
+- **설정**: 최상위 키 `rest_weekdays`(0=월 … 6=일의 정수 목록)와 `rest_dates`(YYYY-MM-DD 날짜 목록). 기본은 둘 다 `[]`(매일 발행 — 불러 쓰는 실행은 이전과 같다), 이 저장소 운영은 `[5, 6]`과 `["2027-01-01"]`(`config.operating.yaml`). 목록이 아니거나 범위를 벗어난 값, 모든 요일을 지정한 값, 날짜로 읽을 수 없는 값은 수집 전에 오류로 끝낸다. YAML에서 따옴표 없는 날짜는 날짜 객체로 읽히므로 두 형태 모두 받는다.
+- **쉬는 날**: 실행 시각의 KST 요일이 `rest_weekdays`에 있거나 KST 날짜가 `rest_dates`에 있으면 `generate()`가 수집 전에 끝낸다(산출물이 없어 커밋·발송 단계도 건너뛰고 워크플로는 성공으로 끝난다). `force`로도 만들지 않는다 — 매일의 정시 실행이 `workflow_dispatch`(force 기본값 `true`)로 들어오기 때문이다(§3.8의 5). 그날 꼭 내야 하면 env `RUN_ON_REST_DAY=true`(`newsletter.yml` 수동 실행 입력 `run_on_rest_day`)로만 연다. `run.yml`에는 이 입력을 두지 않는다(공개 입력은 v1 약속 — 불러 쓰는 쪽은 설정을 잠시 바꿔서 낸다).
+- **쉰 다음 첫 호**: 오늘 바로 앞에 이어진 쉬는 날 가운데 발송본(`newsletters/YYYY-MM-DD.md`)이 없는 날 수 `n`(최대 6)을 세어, 이번 실행에서만 `lookback_hours`를 `설정값 + 24×n`으로 넓힌다(월요일 = 72시간: 금 06:20경 ~ 월 06:20경). 쉬는 날에 `run_on_rest_day`로 냈다면 그날은 세지 않는다. 다만 수집 기간은 실행 시각에서 거꾸로 세므로, 평소 발행 시각보다 늦게 낸 만큼 어느 호에도 실리지 않는 구간이 생긴다(예: 일요일 15시에 내면 그 호는 금 15시부터 다루고 월요일 호는 일 06:20경부터 다뤄, 금 06:20~15:00이 빈다). 그런 실행은 로그에 `쉬는 날 수동 발행 — …` 경고를 남긴다. 평일의 늦은 수동 실행에도 같은 성질이 있다(이전부터의 동작).
 - **넓어진 범위를 따르는 곳**: 수집 시효(구글·네이버·2차 동적 검색·전문 블로그), 구글 검색어의 기간(`when:Nd`), 네이버 키워드당 쪽 수(`max_pages × 일수`, API가 주는 최신 1,000건 = 10쪽까지), 신선도 재검증(분류 전·최종), 2단계·3단계 지시문의 과거 기사 기준('오늘·전날' 대신 시작일~오늘. 3단계 규칙 4에는 "이 기간에 처음 보도된 사실은 과거 기사가 아니다"와 "이미 지난 날짜의 일정을 미리 알리는 예고 기사는 우선하지 않고 결과 기사를 싣는다"를 덧붙인다), 재보도 판단용 최근 발송본 제목(`history_context_days + n`일). 실제 기간은 로그 `수집 기간: 시작 ~ 끝 (KST, N시간)`으로 남긴다.
 - **1단계 로컬 중복 제거**: 수집 범위가 하루를 넘는 호에서는 발행 시각이 24시간 넘게 떨어진 기사를 묶지 않는다(`_SAME_ISSUE_HOURS`). 1단계는 제목이 비슷하면 묶고 매체 순위로 대표를 고르므로, 사흘치에서는 금요일의 '영장 청구'가 일요일의 '영장 기각'을 흡수해 결과 기사가 사라졌다(독립 검토에서 실제 `dedupe()`로 재현). 매일 냈다면 서로 다른 호의 후보였을 기사는 남겨 두고, 2단계(`latest_stage_ids`)와 3단계 규칙 2('진행 단계가 가장 나중인 쪽')가 고르게 한다. 발행 시각을 모르는 기사와 하루 범위의 호는 이전과 같이 묶는다.
 - **따르지 않는 곳**: 오늘의 주요 일정(§3.4.1)은 설정값 그대로다 — 그날의 일정만 싣는다. `candidate_limits`·`curation.total_limit`·주제 누락 점검 추가 수도 그대로다(월요일 호도 총량 60건).
 - 수집 범위가 하루인 호의 검색어·지시문은 글자 하나 바뀌지 않는다(`tests/test_rest_days_collect.py`·`tests/test_rest_days_prompts.py`).
-- **다루지 않는 것**: 법정 공휴일(1월 1일 등) — 요일만 본다. 실패해서 못 낸 평일의 몫 — 쉬는 요일만 센다.
+- **다루지 않는 것**: 법정 공휴일 자동 판정 — 쉬려는 날짜는 `rest_dates`에 직접 적는다. 실패해서 못 낸 평일의 몫 — 쉬는 요일·날짜만 센다.
 
 ---
 
@@ -249,7 +250,7 @@ GitHub Actions (cron 06:20 KST 1회)
 | 3차 분류 (최종 안전망; Claude 경로·Gemini 경로, 재전송·공급자 대체) | `src/classify.py` |
 | 국방·특검 주제 누락 점검·보충 매체 | `src/coverage.py` |
 | 기사 엄선 설정 해석·총량 상한 | `src/curation.py` |
-| 쉬는 요일 설정 해석·쉰 날 수·수집 기간 계산 | `src/rest_days.py` |
+| 쉬는 요일·날짜 설정 해석·쉰 날 수·수집 기간 계산 | `src/rest_days.py` |
 | 조판 | `src/format_newsletter.py` |
 | 발송 (텔레그램) | `src/deliver.py` |
 | 오케스트레이션 (generate / send / run / paths) | `src/main.py` |
@@ -310,7 +311,7 @@ GitHub Actions (cron 06:20 KST 1회)
 - 환경변수 `NEWSLETTER_CONFIG_OVERRIDE`가 가리키는 파일의 최상위 키를 기본 설정 위에 통째로 덮어쓴다. 상대 경로는 프로그램 폴더 기준이다. 빈 값은 지정하지 않은 것으로 보고, 가리키는 파일이 없으면 변수 이름이 든 오류로 끝낸다.
 - 적용 순서: 기본 `config.yaml` ← 이 파일 ← 데이터 폴더의 `config.yaml`. 값 없는 키·모르는 키·형식 오류 처리는 데이터 폴더 덮어쓰기와 같다. `generate`는 이 파일이 적용되면 `운영 설정 덮어쓰기: <파일> (<키>)`를 로그에 남긴다.
 - 지정하는 곳은 `newsletter.yml`의 작업 `env` 한 곳뿐이다(`NEWSLETTER_CONFIG_OVERRIDE: config.operating.yaml`). `run.yml`·복합 액션·`model-eval.yml`·시험·로컬 실행은 지정하지 않으므로 기본 설정 그대로 돈다(시험 `tests/test_operating_config.py`가 확인). 이것이 두 벌의 실행 단계(`newsletter.yml`과 복합 액션) 사이의 의도된 차이다.
-- `config.operating.yaml`(이 저장소 운영값): `classify_provider: anthropic`, `model: claude-opus-5-6`, `classify_thinking: adaptive`, `classify_effort: high`, `classify_max_tokens: 64000`, `classify_fallback: true`, `claude_classify_attempts: 2`. 앞의 다섯 값은 실측한 조건(`scripts/eval_models.py`의 `O56-high`)과 같아야 하며 시험이 묶는다. 같은 파일의 그 밖의 운영값: 기사 엄선 `curation: {enabled: true, total_limit: 60}`, `coverage_audit.max_additions` 5(§3.4), 주말 쉼 `rest_weekdays: [5, 6]`(§3.9). 되돌리기: 모델만 되돌리려면 `config.operating.yaml`에서 분류 키 7개(`classify_provider`·`model`·`classify_thinking`·`classify_effort`·`classify_max_tokens`·`classify_fallback`·`claude_classify_attempts`)만 지운다. `newsletter.yml`의 그 `env` 줄을 지우면 운영 설정 전체(기사 엄선·주제 누락 점검 5건 포함)가 기본값으로 돌아간다.
+- `config.operating.yaml`(이 저장소 운영값): `classify_provider: anthropic`, `model: claude-opus-5-6`, `classify_thinking: adaptive`, `classify_effort: high`, `classify_max_tokens: 64000`, `classify_fallback: true`, `claude_classify_attempts: 2`. 앞의 다섯 값은 실측한 조건(`scripts/eval_models.py`의 `O56-high`)과 같아야 하며 시험이 묶는다. 같은 파일의 그 밖의 운영값: 기사 엄선 `curation: {enabled: true, total_limit: 60}`, `coverage_audit.max_additions` 5(§3.4), 주말·신정 쉼 `rest_weekdays: [5, 6]`, `rest_dates: ["2027-01-01"]`(§3.9). 되돌리기: 모델만 되돌리려면 `config.operating.yaml`에서 분류 키 7개(`classify_provider`·`model`·`classify_thinking`·`classify_effort`·`classify_max_tokens`·`classify_fallback`·`claude_classify_attempts`)만 지운다. `newsletter.yml`의 그 `env` 줄을 지우면 운영 설정 전체(기사 엄선·주제 누락 점검 5건 포함)가 기본값으로 돌아간다.
 
 **PR 점검 — `selftest.yml`**: `pull_request`(코드·시험·워크플로 경로가 바뀐 경우)와 수동 실행. `permissions: contents: read`. 두 작업: `unit`(`pip install -r requirements.txt "pytest>=8,<10"` → `python -m pytest tests`), `layout`(프로그램을 `program/`에 내려받고 `data/config.yaml`에 `lookback_hours: 12`만 둔 뒤 복합 액션을 `mode: check`로 실행해 위치·덮어쓴 키가 맞는지, 데이터 폴더와 프로그램 폴더에 파일이 생기지 않는지 확인). 키를 쓰지 않고 커밋·발송도 없다. `run.yml` 전체 경로(생성·데이터만 커밋·발송)는 시작용 저장소에서 수동 실행으로만 확인한다 — 이 저장소에서 키와 함께 끝까지 돌리면 운영 발송본을 덮어쓰고 운영 채팅으로 다시 발송하기 때문이다.
 
@@ -362,6 +363,7 @@ GitHub Actions (cron 06:20 KST 1회)
 | `gemini_model` | 2단계 콘텐츠 필터에 사용할 Gemini 모델 (config 현재값 `gemini-4-hydrogen`, 키 미지정 시 코드 기본값) | `gemini-4-hydrogen` |
 | `lookback_hours` | 수집 시효(시간). 쉰 다음 첫 호는 그 실행에서만 `+24×쉰 날 수`로 넓어진다(§3.9). 24를 넘는 값을 직접 지정해도 구글 검색 기간·네이버 쪽 수·지시문의 기간이 따라간다 | 24 |
 | `rest_weekdays` | 내지 않는 요일(0=월 … 6=일의 목록). 그날은 생성·발송하지 않고, 쉰 다음 첫 호가 쉰 날의 수집 범위까지 맡는다(§3.9) | `[]` (운영 `[5, 6]`) |
+| `rest_dates` | 내지 않는 날짜(YYYY-MM-DD 목록). 요일 쉼과 같은 방식으로 건너뛰고 다음 호가 그 몫까지 맡는다(§3.9) | `[]` (운영 `["2027-01-01"]`) |
 | `freshness_drop_unverified` | 발행일 확인 불가 기사 제외(fail-closed) — 분류 전(원문 복원된 기사)·최종(전체) | `true` |
 | `history_dedupe_days` | 최근 N일 발송본에 실린 URL 재수록 금지(0이면 끔) | 7 |
 | `history_context_days` | 최근 N일(달력 기준) 발송본 기사 제목을 분류에 넘겨 새 진전 없는 재보도 탈락(0이면 끔) | 2 |
@@ -491,6 +493,7 @@ GitHub Actions (cron 06:20 KST 1회)
 | M12 | 기사 엄선 — 선택 설정 `curation`(주요·관심 뉴스만, 같은 쟁점 압축, 총량 상한 60건, 주제 누락 점검 5건). 이 저장소 운영에만 적용, 기본 설정은 그대로. 사용자 결정(2026-12-25) | 2026-12-25 |
 | M13 | '오늘의 조간 1면 톱' 기능 삭제 — 모듈·조판 섹션·설정 키 `frontpage`·시험용 명령. 사용자 지시(2026-12-25) | 2026-12-25 |
 | M14 | 주말 쉼 — 선택 설정 `rest_weekdays`(이 저장소 운영 토·일), 쉰 다음 첫 호가 쉰 날의 수집 범위까지 맡음(검색 기간·네이버 쪽 수·지시문 기간 연동), 수동 입력 `run_on_rest_day`. 사용자 지시(2026-12-26) | 2026-12-26 |
+| M15 | 날짜 쉼 — 선택 설정 `rest_dates`(이 저장소 운영 2027년 신정), 쉰 다음 첫 호가 날짜 휴무 몫까지 맡음. 사용자 지시(2026-12-27) | 2026-12-27 |
 | 추후 | 임시 서브섹션 운영, 수신자 확대, 품질 튜닝, 2단계 hydrogen 전환 측정, `newsletter.yml`을 `run.yml` 호출로 통합, 측정 묶음의 '현행' 기준을 운영 조건(Opus 5.6)으로 갱신, 보조 단계(2단계·주제 누락 점검·최종 중복 점검)의 Claude 전환 여부 측정 | 백로그 |
 
 ---
