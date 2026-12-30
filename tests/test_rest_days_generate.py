@@ -1,4 +1,4 @@
-"""생성 흐름(generate)에서 쉬는 요일 건너뛰기와, 쉰 다음 첫 호의 수집 범위 — 가짜 단계로 돌린다."""
+"""생성 흐름(generate)에서 쉬는 요일·날짜 건너뛰기와, 쉰 다음 첫 호의 수집 범위 — 가짜 단계로 돌린다."""
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -8,6 +8,9 @@ from src.classify import SECTION_KEYS
 
 KST = timezone(timedelta(hours=9))
 WEEKEND = {"rest_weekdays": [5, 6]}
+NEW_YEAR_REST = {"rest_weekdays": [5, 6], "rest_dates": ["2027-01-01"]}
+NEW_YEAR = datetime(2027, 1, 1, 6, 20, tzinfo=KST)
+JAN_MON = datetime(2027, 1, 4, 6, 20, tzinfo=KST)
 SAT = datetime(2026, 12, 26, 6, 20, tzinfo=KST)
 SUN = datetime(2026, 12, 27, 6, 20, tzinfo=KST)
 MON = datetime(2026, 12, 28, 6, 20, tzinfo=KST)
@@ -156,11 +159,36 @@ def test_hand_run_on_a_rest_day_warns_about_the_gap(monkeypatch, tmp_path, caplo
         _run(monkeypatch, tmp_path, sunday_afternoon, WEEKEND, issues=["2026-12-25"])
     assert "수집 기간: 2026-12-25 15:00 ~ 2026-12-27 15:00 (KST, 48시간)" in caplog.text
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
-    assert any("쉬는 요일 수동 발행" in m and "2026-12-25 15:00" in m for m in warnings)
+    assert any("쉬는 날 수동 발행" in m and "2026-12-25 15:00" in m for m in warnings)
 
 
 def test_ordinary_run_has_no_rest_day_warning(monkeypatch, tmp_path, caplog):
     monkeypatch.delenv("RUN_ON_REST_DAY", raising=False)
     with caplog.at_level("INFO"):
         _run(monkeypatch, tmp_path, MON, WEEKEND, issues=["2026-12-25"])
-    assert "쉬는 요일 수동 발행" not in caplog.text
+    assert "쉬는 날 수동 발행" not in caplog.text
+
+
+def test_new_year_rest_date_makes_no_newsletter(monkeypatch, tmp_path):
+    """2027-01-01은 금요일이라 주말 설정만으로는 발행된다 — 날짜 휴무로 쉬어야 한다."""
+    monkeypatch.delenv("RUN_ON_REST_DAY", raising=False)
+    monkeypatch.setenv("FORCE_GENERATE", "true")
+    made, seen = _run(monkeypatch, tmp_path, NEW_YEAR, NEW_YEAR_REST, issues=["2026-12-31"])
+    assert made is False and seen == {}
+    assert not (tmp_path / "newsletters" / "2027-01-01.md").exists()
+
+
+def test_monday_after_new_year_covers_four_days(monkeypatch, tmp_path):
+    monkeypatch.delenv("RUN_ON_REST_DAY", raising=False)
+    made, seen = _run(monkeypatch, tmp_path, JAN_MON, NEW_YEAR_REST, issues=["2026-12-31"])
+    assert made is True
+    assert seen["collect"] == 96  # 12월 31일 아침 ~ 1월 4일 아침
+    assert seen["experts_since"] == JAN_MON - timedelta(hours=96)
+    assert seen["freshness"] == {96} and seen["classify"] == 96
+    assert seen["schedules"] == 24  # 일정 검색은 오늘만
+
+
+def test_bad_rest_dates_stop_before_collection(monkeypatch, tmp_path):
+    monkeypatch.delenv("RUN_ON_REST_DAY", raising=False)
+    with pytest.raises(RuntimeError, match="rest_dates"):
+        _run(monkeypatch, tmp_path, JAN_MON, {"rest_dates": ["2027/01/01"]})

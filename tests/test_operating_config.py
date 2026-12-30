@@ -91,12 +91,23 @@ def test_operating_setup_rests_on_weekends():
     assert rest_weekdays(_operating()) == frozenset({5, 6})
 
 
+def test_operating_setup_rests_on_new_year():
+    """이 저장소의 매일 발송은 2027년 신정에도 쉰다(2026-12-27 사용자 지시)."""
+    from datetime import date
+
+    from src.rest_days import rest_dates
+
+    assert rest_dates(_operating()) == frozenset({date(2027, 1, 1)})
+
+
 def test_default_config_publishes_every_day():
     """불러 쓰는 실행은 기본 설정으로 돈다 — 쉬는 요일이 없어 이전처럼 매일 낸다."""
-    from src.rest_days import rest_weekdays
+    from src.rest_days import rest_dates, rest_weekdays
 
     assert _default()["rest_weekdays"] == []
     assert rest_weekdays(_default()) == frozenset()
+    assert _default()["rest_dates"] == []
+    assert rest_dates(_default()) == frozenset()
 
 
 def _generate_step(job: dict) -> dict:

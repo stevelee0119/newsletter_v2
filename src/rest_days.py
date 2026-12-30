@@ -1,8 +1,8 @@
-"""쉬는 요일과 그에 따른 수집 범위 (2026-12-26 사용자 지시).
+"""쉬는 요일·날짜와 그에 따른 수집 범위 (2026-12-26·27 사용자 지시).
 
-쉬는 요일(config rest_weekdays, 0=월 … 6=일)에는 뉴스레터를 만들지도 보내지도 않는다. 대신 쉰 다음 첫 호가
-쉬어서 내지 않은 날들의 수집 범위까지 맡는다 — 토·일을 쉬면 월요일 호는 금요일 아침부터 월요일 아침까지를 다룬다.
-설정이 없거나 비어 있으면 매일 낸다(이전과 동일).
+쉬는 요일(config rest_weekdays, 0=월 … 6=일)과 쉬는 날짜(config rest_dates, YYYY-MM-DD)에는 뉴스레터를
+만들지도 보내지도 않는다. 대신 쉰 다음 첫 호가 쉬어서 내지 않은 날들의 수집 범위까지 맡는다 — 토·일을
+쉬면 월요일 호는 금요일 아침부터 월요일 아침까지를 다룬다. 설정이 없거나 비어 있으면 매일 낸다(이전과 동일).
 """
 from __future__ import annotations
 
@@ -28,14 +28,52 @@ def rest_weekdays(config: dict) -> frozenset[int]:
     return days
 
 
-def skipped_days(today: date, rest: frozenset[int], has_issue: Callable[[date], bool] = lambda d: False) -> int:
+def rest_dates(config: dict) -> frozenset[date]:
+    """쉬는 날짜 집합. 형식이 틀리면 조용히 매일 내지 않고 설정 오류로 멈춘다.
+
+    YAML에서 따옴표 없는 2027-01-01은 날짜 객체로 읽히므로, 날짜 객체와 YYYY-MM-DD 문자열을 모두 받는다.
+    """
+    value = config.get("rest_dates")
+    if value is None:
+        return frozenset()
+    if not isinstance(value, (list, tuple)):
+        raise RuntimeError(f"rest_dates는 YYYY-MM-DD 날짜 목록이어야 합니다: {value!r}")
+    days = set()
+    for item in value:
+        if isinstance(item, datetime):
+            raise RuntimeError(f"rest_dates는 YYYY-MM-DD 날짜 목록이어야 합니다: {value!r}")
+        if isinstance(item, date):
+            days.add(item)
+            continue
+        if isinstance(item, str):
+            try:
+                days.add(date.fromisoformat(item))
+                continue
+            except ValueError:
+                pass
+        raise RuntimeError(f"rest_dates는 YYYY-MM-DD 날짜 목록이어야 합니다: {value!r}")
+    return frozenset(days)
+
+
+def is_rest_day(day: date, weekdays: frozenset[int], dates: frozenset[date] = frozenset()) -> bool:
+    """그날이 쉬는 요일이거나 쉬는 날짜인지."""
+    return day.weekday() in weekdays or day in dates
+
+
+def skipped_days(
+    today: date,
+    rest: frozenset[int],
+    has_issue: Callable[[date], bool] = lambda d: False,
+    dates: frozenset[date] = frozenset(),
+) -> int:
     """today 바로 앞에 이어진 '쉬어서 내지 않은 날'의 수.
 
-    쉬는 요일이면서 그날 발송본이 없는 날만 센다 — 쉬는 날에 따로 낸 호가 있으면 그날까지는 이미 다뤘다.
+    쉬는 요일이거나 쉬는 날짜이면서 그날 발송본이 없는 날만 센다 — 쉬는 날에 따로 낸 호가 있으면
+    그날까지는 이미 다뤘다.
     """
     n = 0
     day = today - timedelta(days=1)
-    while n < 6 and day.weekday() in rest and not has_issue(day):
+    while n < 6 and is_rest_day(day, rest, dates) and not has_issue(day):
         n += 1
         day -= timedelta(days=1)
     return n
